@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,7 +10,15 @@ import { attachPlugins } from "../src/plugin.ts";
 import { filesPlugin } from "../src/plugins/files.ts";
 import type { BaseHost, Command, CommandOptions, EnsureDirOptions, EnsureFileOptions, ReadResult, UploadOptions, UploadSource } from "../src/types.ts";
 
-type State = { content: Uint8Array; owner: string; group: string; mode: string; kind?: "file" | "directory" } | undefined;
+type State = {
+  content: Uint8Array;
+  owner: string;
+  group: string;
+  mode: string;
+  kind?: "file" | "directory" | "symlink";
+  target?: string;
+  files?: Record<string, Uint8Array>;
+} | undefined;
 
 function setup(options: { dryRun?: boolean; initial?: State; failUpload?: boolean } = {}) {
   let state = options.initial;
@@ -25,11 +33,30 @@ function setup(options: { dryRun?: boolean; initial?: State; failUpload?: boolea
       if (args[0] === "cat" && state && state.kind !== "directory") {
         return { code: 0, stdout: Buffer.from(state.content).toString(), stderr: "", duration: 0 };
       }
+      if (args[0] === "readlink" && state?.kind === "symlink") {
+        return { code: 0, stdout: `${state.target ?? ""}\n`, stderr: "", duration: 0 };
+      }
       if (args[0] === "stat" && state) {
+        const fileType = state.kind === "directory"
+          ? "directory"
+          : state.kind === "symlink"
+            ? "symbolic link"
+            : "regular file";
         if (args[2] === "%F\t%U\t%G\t%a") {
-          return { code: 0, stdout: `${state.kind === "directory" ? "directory" : "regular file"}\t${state.owner}\t${state.group}\t${state.mode}\n`, stderr: "", duration: 0 };
+          return { code: 0, stdout: `${fileType}\t${state.owner}\t${state.group}\t${state.mode}\n`, stderr: "", duration: 0 };
+        }
+        if (args[2] === "%F") {
+          return { code: 0, stdout: `${fileType}\n`, stderr: "", duration: 0 };
         }
         return { code: 0, stdout: `${state.owner} ${state.group} ${state.mode}\n`, stderr: "", duration: 0 };
+      }
+      if (args[0] === "find" && state?.kind === "directory") {
+        const dest = args[1]!;
+        const lines = Object.entries(state.files ?? {}).map(([rel, data]) => {
+          const hash = createHash("sha256").update(data).digest("hex");
+          return `${hash}  ${dest}/${rel}`;
+        });
+        return { code: 0, stdout: lines.length ? `${lines.join("\n")}\n` : "", stderr: "", duration: 0 };
       }
       if (args[0] === "sha256sum" && state) {
         const hash = createHash("sha256").update(state.content).digest("hex");
@@ -242,4 +269,122 @@ test("ensureDir forwards sudo to its read and commands", async () => {
   await ctx.host.ensureDir({ path: "/var/app", mode: "0755", sudo: true });
   assert.ok(ctx.reads.every(({ opts }) => opts?.sudo === true));
   assert.ok(ctx.execs.every(({ opts }) => opts?.sudo === true));
+});
+
+test("ensureSymlink creates, updates atomically, skips matching, and rolls back in attempt", async () => {
+  const created = setup();
+  const res = await created.host.ensureSymlink({ path: "/srv/app/current", target: "/srv/app/releases/v1", sudo: true });
+  assert.equal(res.status, "changed");
+  assert.equal(created.execs[0]?.cmd[0], "mkdir");
+  assert.equal(created.execs[1]?.cmd[0], "ln");
+  assert.equal(created.execs[2]?.cmd[0], "mv");
+  assert.ok(created.execs.every(({ opts }) => opts?.sudo === true));
+
+  const same = setup({ initial: { ...initial(""), kind: "symlink", target: "/srv/app/releases/v1" } });
+  assert.equal((await same.host.ensureSymlink({ path: "/srv/app/current", target: "/srv/app/releases/v1" })).status, "unchanged");
+  assert.equal(same.execs.length, 0);
+
+  const dry = setup({ dryRun: true });
+  assert.equal((await dry.host.ensureSymlink({ path: "/srv/app/current", target: "/srv/app/releases/v2" })).status, "planned");
+  assert.equal(dry.execs.length, 0);
+
+  const conflict = setup({ initial: { ...initial(""), kind: "directory" } });
+  await assert.rejects(
+    conflict.host.ensureSymlink({ path: "/srv/app/current", target: "/srv/app/releases/v1" }),
+    /not a symlink/,
+  );
+
+  const rollback = setup({ initial: { ...initial(""), kind: "symlink", target: "/srv/app/releases/v1" } });
+  await assert.rejects(rollback.run.attempt(async () => {
+    await rollback.host.ensureSymlink({ path: "/srv/app/current", target: "/srv/app/releases/v2" });
+    throw new Error("healthcheck failed");
+  }), /healthcheck failed/);
+  const lnCmds = rollback.execs.map(({ cmd }) => cmd as readonly string[]).filter((c) => c[0] === "ln");
+  assert.equal(lnCmds[0]?.[3], "/srv/app/releases/v2");
+  assert.equal(lnCmds[1]?.[3], "/srv/app/releases/v1");
+});
+
+test("ensureAbsent skips missing, removes existing, supports dry run and attempt rollback", async () => {
+  const missing = setup();
+  assert.equal((await missing.host.ensureAbsent({ path: "/etc/old.conf" })).status, "unchanged");
+  assert.equal(missing.execs.length, 0);
+
+  const dry = setup({ dryRun: true, initial: initial("x") });
+  assert.equal((await dry.host.ensureAbsent({ path: "/etc/old.conf" })).status, "planned");
+  assert.equal(dry.execs.length, 0);
+
+  const direct = setup({ initial: initial("x") });
+  assert.equal((await direct.host.ensureAbsent({ path: "/etc/old.conf", sudo: true })).status, "changed");
+  assert.deepEqual(direct.execs[0]?.cmd, ["rm", "-rf", "--", "/etc/old.conf"]);
+  assert.equal(direct.execs[0]?.opts?.sudo, true);
+
+  const rollback = setup({ initial: initial("x") });
+  await assert.rejects(rollback.run.attempt(async () => {
+    await rollback.host.ensureAbsent({ path: "/etc/old.conf" });
+    throw new Error("abort");
+  }), /abort/);
+  assert.deepEqual((rollback.execs[0]?.cmd as readonly string[]).slice(0, 3), ["mv", "-f", "--"]);
+  assert.deepEqual((rollback.execs[1]?.cmd as readonly string[]).slice(0, 3), ["mv", "-f", "--"]);
+  assert.deepEqual((rollback.execs[2]?.cmd as readonly string[]).slice(0, 3), ["rm", "-rf", "--"]);
+});
+
+test("uploadDir uploads changed files, skips unchanged, deletes extraneous, and supports dry run", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "mizar-upload-dir-"));
+  try {
+    await mkdir(join(dir, "assets"), { recursive: true });
+    await writeFile(join(dir, "index.html"), "<h1>v1</h1>\n");
+    await writeFile(join(dir, "assets", "app.js"), "console.log(1);\n");
+
+    const fresh = setup();
+    const res = await fresh.host.uploadDir({ src: dir, dest: "/srv/www", owner: "www", mode: "644", dirMode: "755", sudo: true });
+    assert.equal(res.status, "changed");
+    assert.deepEqual(fresh.uploads.map((u) => u.dest), ["/srv/www/assets/app.js", "/srv/www/index.html"]);
+    assert.ok(fresh.execs.some(({ cmd }) => (cmd as readonly string[])[0] === "chown"));
+    assert.ok(fresh.execs.some(({ cmd }) => (cmd as readonly string[])[0] === "chmod"));
+
+    const synced = setup({
+      initial: {
+        ...initial(""),
+        kind: "directory",
+        files: {
+          "index.html": Buffer.from("<h1>v1</h1>\n"),
+          "assets/app.js": Buffer.from("console.log(1);\n"),
+        },
+      },
+    });
+    assert.equal((await synced.host.uploadDir({ src: dir, dest: "/srv/www" })).status, "unchanged");
+    assert.equal(synced.uploads.length, 0);
+
+    const partial = setup({
+      initial: {
+        ...initial(""),
+        kind: "directory",
+        files: {
+          "index.html": Buffer.from("<h1>v1</h1>\n"),
+          "assets/app.js": Buffer.from("old\n"),
+          "stale.txt": Buffer.from("remove me\n"),
+        },
+      },
+    });
+    const dryPartial = setup({
+      dryRun: true,
+      initial: {
+        ...initial(""),
+        kind: "directory",
+        files: {
+          "index.html": Buffer.from("<h1>v1</h1>\n"),
+          "stale.txt": Buffer.from("remove me\n"),
+        },
+      },
+    });
+    assert.equal((await dryPartial.host.uploadDir({ src: dir, dest: "/srv/www", delete: true })).status, "planned");
+    assert.equal(dryPartial.uploads.length, 0);
+
+    const applied = await partial.host.uploadDir({ src: dir, dest: "/srv/www", delete: true });
+    assert.equal(applied.status, "changed");
+    assert.deepEqual(partial.uploads.map((u) => u.dest), ["/srv/www/assets/app.js"]);
+    assert.ok(partial.execs.some(({ cmd }) => (cmd as readonly string[])[0] === "rm" && (cmd as readonly string[]).includes("/srv/www/stale.txt")));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

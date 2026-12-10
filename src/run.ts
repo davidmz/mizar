@@ -8,12 +8,14 @@ type AttemptState = {
   cleanups: Array<() => Promise<unknown>>;
 };
 
-type Scope = { parentStep?: StepReport; attempt?: AttemptState };
+type Scope = { parentStep?: StepReport; depth?: number; attempt?: AttemptState };
 
 export type RunOptions = {
   dryRun: boolean;
   secrets?: Record<string, string>;
+  args?: readonly string[];
   onLog?: (msg: string) => void;
+  onStep?: (step: StepReport, depth: number) => void;
 };
 export type RunReport = {
   steps: StepReport[];
@@ -38,10 +40,12 @@ export class RunController {
   constructor(opts: RunOptions) {
     this.opts = opts;
     const secrets: Readonly<Record<string, string>> = Object.freeze({ ...(opts.secrets ?? {}) });
+    const args: readonly string[] = Object.freeze([...(opts.args ?? [])]);
     const thisController = this;
     this.run = {
       dryRun: opts.dryRun,
       get inAttempt() { return Boolean(thisController.scope.getStore()?.attempt); },
+      args,
       secrets,
       secret(name: string): string {
         if (!Object.hasOwn(secrets, name)) {
@@ -68,11 +72,12 @@ export class RunController {
 
   private async step<T>(name: string, fn: () => Promise<T>): Promise<T> {
     const current = this.scope.getStore() ?? {};
+    const depth = current.depth ?? 0;
     const node: StepReport = { name, status: "unchanged", duration: 0, steps: [] };
     (current.parentStep?.steps ?? this.report.steps).push(node);
     const started = performance.now();
     try {
-      const value = await this.scope.run({ ...current, parentStep: node }, fn);
+      const value = await this.scope.run({ ...current, parentStep: node, depth: depth + 1 }, fn);
       if (value !== null && typeof value === "object" && "status" in value &&
           (value.status === "unchanged" || value.status === "planned" || value.status === "changed")) {
         node.status = value.status;
@@ -87,6 +92,7 @@ export class RunController {
       throw err;
     } finally {
       node.duration = performance.now() - started;
+      this.opts.onStep?.(node, depth);
     }
   }
 

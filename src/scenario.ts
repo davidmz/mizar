@@ -8,7 +8,7 @@ import { factsPlugin } from "./plugins/facts.ts";
 import { filesPlugin } from "./plugins/files.ts";
 import { systemdPlugin } from "./plugins/systemd.ts";
 import { usersPlugin } from "./plugins/users.ts";
-import { formatReport } from "./report.ts";
+import { formatReport, formatStepLine } from "./report.ts";
 import { aggregateStatus, createRun } from "./run.ts";
 import { formatHostLabel, parseHostSpec } from "./ssh/auth.ts";
 import { connectSsh, type SshClient } from "./ssh/client.ts";
@@ -31,9 +31,16 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   const lang = opts?.lang ?? cli?.lang ?? detectLanguage();
   const secrets: Record<string, string> = { ...(cli?.secrets ?? {}), ...(opts?.secrets ?? {}) };
   registerSecretsRecord(secrets);
-  const concurrency = opts?.concurrency ?? 5;
-  const timeout = opts?.timeout;
-  const failFast = opts?.failFast ?? false;
+  const args = opts?.args ?? cli?.args ?? [];
+  const concurrency = opts?.concurrency ?? cli?.concurrency ?? 5;
+  const timeout = opts?.timeout ?? cli?.timeout;
+  const failFast = opts?.failFast ?? cli?.failFast ?? false;
+  const progressOpt = opts?.progress ?? (cli !== undefined);
+  const emitProgress = typeof progressOpt === "function"
+    ? progressOpt
+    : progressOpt
+      ? (cli?.output ?? ((text: string) => process.stdout.write(text + "\n")))
+      : undefined;
   const plugins = opts?.plugins ?? ([] as unknown as P);
   if (hosts.length === 0) throw new ConfigError(t(lang, "cli.missingHosts"));
   if (!Number.isInteger(concurrency) || concurrency < 1) throw new ConfigError("Concurrency must be a positive integer");
@@ -51,7 +58,17 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   async function executeHost(hostConfig: HostConfig, index: number): Promise<void> {
     const hostLabel = formatHostLabel(hostConfig);
     const hostStarted = performance.now();
-    const runController = createRun({ dryRun, secrets });
+    const runController = createRun({
+      dryRun,
+      secrets,
+      args,
+      ...(emitProgress
+        ? {
+          onStep: (step, depth) => emitProgress(formatStepLine(hostLabel, step, lang, depth)),
+          onLog: (msg) => emitProgress(`[${hostLabel}] ${msg}`),
+        }
+        : {}),
+    });
     let client: SshClient | undefined;
     let error: unknown;
     let attachingPlugins = false;

@@ -39,6 +39,8 @@ test("parseCliArgs parses hosts and run options", () => {
     dryRun: true,
     askPass: true,
     secretFiles: [],
+    args: [],
+    failFast: false,
     lang: "ru",
   });
   assert.equal(parseCliArgs(["script.ts", "user@host"], { LANG: "ru_RU.UTF-8" }).kind, "run");
@@ -177,6 +179,8 @@ test("parseCliArgs loads hosts from -H/--hosts and @file and combines with posit
       dryRun: false,
       askPass: false,
       secretFiles: [],
+      args: [],
+      failFast: false,
       lang: "en",
     });
   } finally {
@@ -310,6 +314,64 @@ test("runCli decrypts --secrets files and exposes them to scripts and vault.read
     assert.equal(code, 0);
   } finally {
     clearVaultState();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parseCliArgs parses -- script args and --concurrency/--fail-fast/--timeout", () => {
+  const parsed = parseCliArgs([
+    "deploy.ts",
+    "deploy@web1",
+    "-c", "2",
+    "--fail-fast",
+    "--timeout", "15000",
+    "--",
+    "--tag", "v1.4.2",
+    "--dry",
+  ], {});
+  assert.equal(parsed.kind, "run");
+  if (parsed.kind === "run") {
+    assert.equal(parsed.dryRun, false);
+    assert.equal(parsed.concurrency, 2);
+    assert.equal(parsed.failFast, true);
+    assert.equal(parsed.timeout, 15000);
+    assert.deepEqual(parsed.args, ["--tag", "v1.4.2", "--dry"]);
+  }
+  assert.throws(() => parseCliArgs(["deploy.ts", "deploy@web1", "--concurrency", "0"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["deploy.ts", "deploy@web1", "--concurrency", "abc"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["deploy.ts", "deploy@web1", "--timeout=-5"], {}), ConfigError);
+});
+
+test("runCli forwards -- args to process.argv and CliContext.args and restores process.argv", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mizar-cli-args-"));
+  const beforeArgv = [...process.argv];
+  try {
+    const script = join(root, "check-args.ts");
+    await writeFile(script, [
+      'import { parseArgs } from "node:util";',
+      'const { values } = parseArgs({ options: { tag: { type: "string" } } });',
+      'if (values.tag !== "v2.0.0") throw new Error(`unexpected tag: ${values.tag}`);',
+      'const ctx = (globalThis as Record<PropertyKey, unknown>)[Symbol.for("mizar.cli")] as { args?: string[]; concurrency?: number; failFast?: boolean; timeout?: number };',
+      'if (JSON.stringify(ctx.args) !== JSON.stringify(["--tag", "v2.0.0"])) throw new Error("ctx.args mismatch");',
+      'if (ctx.concurrency !== 1 || ctx.failFast !== true || ctx.timeout !== 5000) throw new Error("cli opts mismatch");',
+      "",
+    ].join("\n"));
+
+    const code = await runCli([
+      script,
+      "deploy@example.com",
+      "--concurrency", "1",
+      "--fail-fast",
+      "--timeout", "5000",
+      "--",
+      "--tag", "v2.0.0",
+    ], {
+      entryUrl: pathToFileURL(join(process.cwd(), "src", "index.ts")).href,
+      stderr: (s) => { throw new Error(s); },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(process.argv, beforeArgv);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

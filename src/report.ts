@@ -26,6 +26,16 @@ function formatStep(step: StepReport, lang: Language, depth: number): string[] {
   return lines;
 }
 
+export function formatStepLine(host: string, step: StepReport, lang: Language, depth = 0): string {
+  const indent = "  ".repeat(depth);
+  const details = [step.message, step.error === undefined ? undefined : formatError(step.error)]
+    .filter((value): value is string => value !== undefined);
+  const detail = details.length > 0 ? `: ${details.join("; ")}` : "";
+  return redactSecrets(
+    `[${host}] ${indent}[${statusLabel(lang, step.status)}] ${step.name}${detail} (${formatDuration(step.duration)})`,
+  );
+}
+
 function formatHost(host: HostReport, lang: Language): string[] {
   const lines = [t(lang, "report.hostHeader", {
     host: host.host,

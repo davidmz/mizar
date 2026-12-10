@@ -77,7 +77,7 @@ mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com
 ## CLI
 
 ```text
-mizar <script.ts> [hosts...|@file...] [options]
+mizar <script.ts> [hosts...|@file...] [options] [-- <script-args...>]
 mizar vault <encrypt|decrypt|view|edit> <file> [-o <out>] [--vault-key <file>]
 mizar types [dir]
 ```
@@ -85,9 +85,11 @@ mizar types [dir]
 Host format: `user@host` or `user@host:port`. You can also load hosts from plain text files (one host per line; blank lines and `#` comments are ignored) using `-H` / `--hosts <file>` or positional `@<file>`, and combine them with inline hosts:
 
 ```bash
-mizar deploy/release.ts -H prod.hosts --dry
-mizar deploy/release.ts @prod.hosts deploy@canary.example.com
+mizar deploy/release.ts -H prod.hosts --concurrency 1 --fail-fast -- --tag v1.4.2
+mizar deploy/release.ts @prod.hosts deploy@canary.example.com --dry
 ```
+
+Arguments after `--` are forwarded to both `run.args` and `process.argv.slice(2)` (so Node's `parseArgs()` works out of the box inside scripts). During CLI runs, each completed step and `run.log()` line is printed live as `[host] [status] step (duration)` before the final summary report.
 
 | Option | Description |
 | --- | --- |
@@ -96,6 +98,9 @@ mizar deploy/release.ts @prod.hosts deploy@canary.example.com
 | `--vault-key <path>` | File containing the vault password |
 | `-i, --identity <path>` | SSH private key file |
 | `--host-key <host=SHA256:...>` | Expected server host key fingerprint (repeatable; matches `host`, `host:port`, or `user@host`) |
+| `-c, --concurrency <n>` | Max hosts processed in parallel (default `5`) |
+| `--fail-fast` | Stop launching new hosts after the first failure |
+| `--timeout <ms>` | Per-host execution timeout in milliseconds |
 | `--dry` | Dry-run mode (no remote changes; `h.read` still runs, `h.exec`/`h.upload` are skipped) |
 | `--ask-pass` | Prompt for SSH password (hidden input) |
 | `--lang <en\|ru>` | Output language (defaults to `LC_ALL`/`LANG`, fallback `en`) |
@@ -189,10 +194,12 @@ const report = await scenario(
 
 - `run.dryRun` — `true` in dry-run mode.
 - `run.inAttempt` — `true` while executing inside `run.attempt()`.
+- `run.args` — script arguments passed after `--` (or via `ScenarioOptions.args`).
+- `run.secrets` / `run.secret(name)` — secrets loaded via `--secrets` or `ScenarioOptions.secrets`.
 - `run.step(name, fn)` — creates a timed, nestable step in the report (tracked via `AsyncLocalStorage`, safe across `Promise.all`).
 - `run.attempt(body, restore?)` — runs `body`; if it throws, executes registered `onUndo` callbacks in LIFO order, then calls `restore` if at least one undo ran and all succeeded. Always runs registered `cleanup` callbacks in LIFO order (cleanup failures become report warnings). Nested `attempt()` throws `NestedAttemptError`.
 - `run.onUndo(undo, cleanup?)` — registers an undo action and optional cleanup inside the active `attempt` (no-op outside `attempt` or in dry-run).
-- `run.log(message)` — records a log message.
+- `run.log(message)` — records a log message (automatically redacts loaded secrets).
 
 ### Built-in Plugins
 
@@ -204,6 +211,9 @@ All built-in methods are attached to `h` automatically:
 | `h.ensureFile({ path, src \| content, owner?, group?, mode?, ifMissing?, sudo? })` | Idempotent file upload via `stat` + `sha256sum` | Yes |
 | `h.ensureLine({ path, line, sudo? })` | Ensures a single line exists in a file (preserves metadata; rejects `\r`/`\n`) | Yes |
 | `h.ensureDir({ path, owner?, group?, mode?, sudo? })` | Ensures directory exists with given owner/group/mode | No |
+| `h.ensureSymlink({ path, target, sudo? })` | Atomically creates/updates a symlink (`ln -s` + `mv -Tf`) | Yes |
+| `h.ensureAbsent({ path, sudo? })` | Removes a file, directory, or symlink | Yes |
+| `h.uploadDir({ src, dest, owner?, group?, mode?, dirMode?, delete?, sudo? })` | Idempotent directory sync by SHA-256 (uploads only changed files, optional `delete`) | No |
 | `h.ensureAptRepo({ name, key, source, sudo? })` | Installs APT keyring and `.list` entry under `/etc/apt/` | No |
 | `h.ensurePackages(names, { sudo? })` | Installs missing APT packages (runs `apt-get update` at most once per host) | No |
 | `h.ensureService(name, { running?, enabled?, sudo? })` | Manages systemd service state (`start`/`stop`/`enable`/`disable`) | No |

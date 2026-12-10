@@ -105,3 +105,57 @@ test("closes SSH client when host function throws", async () => {
 
   assert.equal(closed, true);
 });
+
+test("live progress emits step lines and log lines in order and redacts secrets", async () => {
+  const lines: string[] = [];
+  await runScenario(
+    async (_h, run) => {
+      assert.deepEqual(run.args, ["--tag", "v1.2.3"]);
+      await run.step("outer", async () => {
+        run.log("token=my_secret_value");
+        await run.step("inner", async () => ({ status: "changed" as const, message: "done" }));
+      });
+    },
+    {
+      hosts: [host("web1")],
+      args: ["--tag", "v1.2.3"],
+      secrets: { TOKEN: "my_secret_value" },
+      progress: (line) => lines.push(line),
+    },
+    { connect: async () => mockClient() },
+  );
+
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0], "[web1] token=***");
+  assert.match(lines[1]!, /^\[web1\]   \[changed\] inner: done \(.+\)$/);
+  assert.match(lines[2]!, /^\[web1\] \[changed\] outer \(.+\)$/);
+});
+
+test("CLI context overrides concurrency, failFast, timeout, and args", async () => {
+  const reports: Report[] = [];
+  const output: string[] = [];
+  const started: string[] = [];
+  let seenArgs: readonly string[] = [];
+  const restore = setCliContext({
+    hosts: [host("a"), host("b")],
+    dryRun: false,
+    lang: "en",
+    reports,
+    output: (text) => output.push(text),
+    concurrency: 1,
+    failFast: true,
+    args: ["--release", "42"],
+  });
+  try {
+    await runScenario(async (h, run) => {
+      started.push(h.name);
+      seenArgs = run.args;
+      throw new Error("boom");
+    }, undefined, { connect: async () => mockClient() });
+  } finally {
+    restore();
+  }
+
+  assert.deepEqual(started, ["a"]);
+  assert.deepEqual(seenArgs, ["--release", "42"]);
+});

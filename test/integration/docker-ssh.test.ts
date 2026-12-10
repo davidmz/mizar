@@ -296,4 +296,45 @@ test("Docker SSH integration", async (t) => {
     assert.equal(keyStatus, "changed");
     assert.equal(keySecondStatus, "unchanged");
   });
+
+  await t.test("runs uploadDir, ensureSymlink rollback, and ensureAbsent rollback over SSH", async () => {
+    const localDir = await mkdtemp(join(tmpdir(), "mizar-it-dir-"));
+    try {
+      await mkdir(join(localDir, "sub"), { recursive: true });
+      await writeFile(join(localDir, "a.txt"), "hello\n");
+      await writeFile(join(localDir, "sub", "b.txt"), "world\n");
+
+      let upload1 = "";
+      let upload2 = "";
+      let linkAfterRollback = "";
+      let keptAfterRollback = "";
+      let removedAfterDirect = "";
+      const report = await runOnHost(async (host, run) => {
+        upload1 = (await host.uploadDir({ src: localDir, dest: "/opt/mizar-rel/v1", sudo: true })).status;
+        upload2 = (await host.uploadDir({ src: localDir, dest: "/opt/mizar-rel/v1", sudo: true })).status;
+        await host.ensureDir({ path: "/opt/mizar-rel/v2", sudo: true });
+        await host.ensureSymlink({ path: "/opt/mizar-rel/current", target: "/opt/mizar-rel/v1", sudo: true });
+        await host.ensureFile({ path: "/opt/mizar-rel/keep.txt", content: "stay\n", sudo: true });
+
+        await assert.rejects(run.attempt(async () => {
+          await host.ensureSymlink({ path: "/opt/mizar-rel/current", target: "/opt/mizar-rel/v2", sudo: true });
+          await host.ensureAbsent({ path: "/opt/mizar-rel/keep.txt", sudo: true });
+          throw new Error("rollback trigger");
+        }), /rollback trigger/);
+
+        linkAfterRollback = (await host.read(["readlink", "/opt/mizar-rel/current"])).stdout.trim();
+        keptAfterRollback = (await host.read(["cat", "/opt/mizar-rel/keep.txt"], { sudo: true })).stdout;
+        await host.ensureAbsent({ path: "/opt/mizar-rel/keep.txt", sudo: true });
+        removedAfterDirect = String((await host.read(["stat", "/opt/mizar-rel/keep.txt"], { check: false })).code);
+      }, fingerprint);
+      assert.equal(report.hosts[0]?.error, undefined);
+      assert.equal(upload1, "changed");
+      assert.equal(upload2, "unchanged");
+      assert.equal(linkAfterRollback, "/opt/mizar-rel/v1");
+      assert.equal(keptAfterRollback, "stay\n");
+      assert.notEqual(removedAfterDirect, "0");
+    } finally {
+      await rm(localDir, { recursive: true, force: true });
+    }
+  });
 });

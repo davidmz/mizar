@@ -1,7 +1,7 @@
 export { scenario } from "./scenario.ts";
 export { plugin } from "./plugin.ts";
 export { unchanged, planned, changed } from "./types.ts";
-export { formatReport } from "./report.ts";
+export { formatReport, formatStepLine } from "./report.ts";
 export { detectLanguage } from "./i18n.ts";
 export { vault } from "./vault.ts";
 export {
@@ -30,6 +30,9 @@ export type {
   OsInfo,
   EnsureLineOptions,
   EnsureDirOptions,
+  EnsureSymlinkOptions,
+  EnsureAbsentOptions,
+  UploadDirOptions,
   EnsureAptRepoOptions,
   EnsurePackagesOptions,
   EnsureServiceOptions,

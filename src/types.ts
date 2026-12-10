@@ -83,6 +83,28 @@ export type EnsureDirOptions = {
   sudo?: boolean;
 };
 
+export type EnsureSymlinkOptions = {
+  path: string;
+  target: string;
+  sudo?: boolean;
+};
+
+export type EnsureAbsentOptions = {
+  path: string;
+  sudo?: boolean;
+};
+
+export type UploadDirOptions = {
+  src: string;
+  dest: string;
+  owner?: string;
+  group?: string;
+  mode?: string;
+  dirMode?: string;
+  delete?: boolean;
+  sudo?: boolean;
+};
+
 export type EnsureAptRepoOptions = {
   name: string;
   key: string;
@@ -139,6 +161,9 @@ export type BuiltinPluginMethods = {
   ensureFile(opts: EnsureFileOptions): Promise<EnsureResult>;
   ensureLine(opts: EnsureLineOptions): Promise<EnsureResult>;
   ensureDir(opts: EnsureDirOptions): Promise<EnsureResult>;
+  ensureSymlink(opts: EnsureSymlinkOptions): Promise<EnsureResult>;
+  ensureAbsent(opts: EnsureAbsentOptions): Promise<EnsureResult>;
+  uploadDir(opts: UploadDirOptions): Promise<EnsureResult>;
   ensureAptRepo(opts: EnsureAptRepoOptions): Promise<EnsureResult>;
   ensurePackages(names: readonly string[], opts?: EnsurePackagesOptions): Promise<EnsureResult>;
   ensureService(name: string, opts: EnsureServiceOptions): Promise<EnsureResult>;
@@ -156,6 +181,7 @@ export type VaultReadOptions = {
 export type Run = {
   readonly dryRun: boolean;
   readonly inAttempt: boolean;
+  readonly args: readonly string[];
   readonly secrets: Readonly<Record<string, string>>;
   secret(name: string): string;
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
@@ -196,6 +222,8 @@ export type ScenarioOptions<P extends readonly Plugin[] = []> = {
   plugins?: P;
   lang?: Language;
   secrets?: Record<string, string>;
+  args?: readonly string[];
+  progress?: boolean | ((line: string) => void);
 };
 
 export type StepReport = {
@@ -237,6 +265,10 @@ export type CliContext = {
   reports: Report[];
   output?: (text: string) => void;
   secrets?: Record<string, string>;
+  args?: readonly string[];
+  concurrency?: number;
+  failFast?: boolean;
+  timeout?: number;
   vaultKeyFile?: string;
   vaultPassword?: string;
   promptPassword?: (prompt: string) => Promise<string>;

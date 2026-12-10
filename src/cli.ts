@@ -46,6 +46,10 @@ export type ParsedCli =
     askPass: boolean;
     secretFiles: string[];
     vaultKeyFile?: string;
+    args: string[];
+    concurrency?: number;
+    failFast: boolean;
+    timeout?: number;
     lang: Language;
   };
 export function parseHostsFile(content: string): Array<{ spec: string; line: number }> {
@@ -88,12 +92,22 @@ function loadHostsFromFile(filePath: string, lang: Language): HostConfig[] {
   return configs;
 }
 
+function parsePositiveInt(raw: string, errorMessage: string): number {
+  if (!/^\d+$/.test(raw)) throw new ConfigError(errorMessage);
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num < 1) throw new ConfigError(errorMessage);
+  return num;
+}
+
 export function parseCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env,
 ): ParsedCli {
+  const sepIdx = argv.indexOf("--");
+  const mizarArgv = sepIdx === -1 ? [...argv] : argv.slice(0, sepIdx);
+  const scriptArgs = sepIdx === -1 ? [] : argv.slice(sepIdx + 1);
   const { values, positionals } = parseArgs({
-    args: [...argv],
+    args: mizarArgv,
     allowPositionals: true,
     options: {
       help: { type: "boolean", short: "h" },
@@ -103,6 +117,9 @@ export function parseCliArgs(
       output: { type: "string", short: "o" },
       identity: { type: "string", short: "i" },
       "host-key": { type: "string", multiple: true },
+      concurrency: { type: "string", short: "c" },
+      "fail-fast": { type: "boolean", default: false },
+      timeout: { type: "string" },
       dry: { type: "boolean", default: false },
       "ask-pass": { type: "boolean", default: false },
       lang: { type: "string" },
@@ -168,6 +185,12 @@ export function parseCliArgs(
       ...(hostKey === undefined ? {} : { hostKey }),
     };
   });
+  const concurrency = values.concurrency === undefined
+    ? undefined
+    : parsePositiveInt(values.concurrency, t(lang, "cli.invalidConcurrency", { value: values.concurrency }));
+  const timeout = values.timeout === undefined
+    ? undefined
+    : parsePositiveInt(values.timeout, t(lang, "cli.invalidTimeout", { value: values.timeout }));
   return {
     kind: "run",
     script,
@@ -176,6 +199,10 @@ export function parseCliArgs(
     askPass: values["ask-pass"],
     secretFiles: values.secrets ?? [],
     ...(values["vault-key"] === undefined ? {} : { vaultKeyFile: values["vault-key"] }),
+    args: scriptArgs,
+    ...(concurrency === undefined ? {} : { concurrency }),
+    failFast: values["fail-fast"],
+    ...(timeout === undefined ? {} : { timeout }),
     lang,
   };
 }
@@ -359,11 +386,18 @@ export async function runCli(
       lang: parsed.lang,
       reports: [],
       output: stdout,
+      args: parsed.args,
+      ...(parsed.concurrency === undefined ? {} : { concurrency: parsed.concurrency }),
+      ...(parsed.failFast ? { failFast: true } : {}),
+      ...(parsed.timeout === undefined ? {} : { timeout: parsed.timeout }),
       ...(parsed.vaultKeyFile === undefined ? {} : { vaultKeyFile: parsed.vaultKeyFile }),
       ...(io.promptPassword === undefined ? {} : { promptPassword: io.promptPassword }),
     };
     const global = globalThis as typeof globalThis & { [CLI_CONTEXT_SYMBOL]?: CliContext };
     global[CLI_CONTEXT_SYMBOL] = context;
+    const resolvedScript = resolve(parsed.script);
+    const prevArgv = process.argv;
+    process.argv = [prevArgv[0] ?? "node", resolvedScript, ...parsed.args];
     try {
       if (parsed.secretFiles.length > 0) {
         const merged: Record<string, string> = {};
@@ -381,8 +415,9 @@ export async function runCli(
         context.secrets = merged;
       }
       // The script path is selected at runtime.
-      await import(pathToFileURL(resolve(parsed.script)).href);
+      await import(pathToFileURL(resolvedScript).href);
     } finally {
+      process.argv = prevArgv;
       delete global[CLI_CONTEXT_SYMBOL];
     }
     return context.reports.some((report) => !report.ok) ? 1 : 0;
