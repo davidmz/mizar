@@ -78,6 +78,7 @@ mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com
 
 ```text
 mizar <script.ts> [hosts...|@file...] [options] [-- <script-args...>]
+mizar exec [hosts...|@file...] [options] -- <command...>
 mizar vault <encrypt|decrypt|view|edit> <file> [-o <out>] [--vault-key <file>]
 mizar types [dir]
 ```
@@ -91,6 +92,16 @@ mizar deploy/release.ts @prod.hosts deploy@canary.example.com --dry
 
 Arguments after `--` are forwarded to both `run.args` and `process.argv.slice(2)` (so Node's `parseArgs()` works out of the box inside scripts). During CLI runs, each completed step and `run.log()` line is printed live as `[host] [status] step (duration)` before the final summary report.
 
+To run a one-off remote command across hosts without writing a script, use `mizar exec`:
+
+```bash
+mizar exec @prod.hosts -- uptime
+mizar exec @prod.hosts -- "df -h | grep /dev/sda"
+mizar exec @prod.hosts --sudo -- systemctl is-active caddy
+```
+
+A single argument after `--` is executed as a shell string (so pipes and `&&` work); multiple arguments are POSIX-escaped as an argv array.
+
 | Option | Description |
 | --- | --- |
 | `-H, --hosts <path>` | File with target hosts, one per line (repeatable; or pass `@path` positionally) |
@@ -101,6 +112,8 @@ Arguments after `--` are forwarded to both `run.args` and `process.argv.slice(2)
 | `-c, --concurrency <n>` | Max hosts processed in parallel (default `5`) |
 | `--fail-fast` | Stop launching new hosts after the first failure |
 | `--timeout <ms>` | Per-host execution timeout in milliseconds |
+| `--sudo` | Run `mizar exec` command via `sudo -n` |
+| `--cwd <dir>` | Working directory for `mizar exec` command |
 | `--dry` | Dry-run mode (no remote changes; `h.read` still runs, `h.exec`/`h.upload` are skipped) |
 | `--ask-pass` | Prompt for SSH password (hidden input) |
 | `--lang <en\|ru>` | Output language (defaults to `LC_ALL`/`LANG`, fallback `en`) |

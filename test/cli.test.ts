@@ -375,3 +375,87 @@ test("runCli forwards -- args to process.argv and CliContext.args and restores p
     await rm(root, { recursive: true, force: true });
   }
 });
+test("parseCliArgs parses exec subcommand with single-string and multi-arg commands", () => {
+  const single = parseCliArgs([
+    "exec",
+    "deploy@web1",
+    "deploy@web2",
+    "--sudo",
+    "--cwd", "/srv/app",
+    "-c", "2",
+    "--fail-fast",
+    "--timeout", "5000",
+    "--",
+    "df -h | head -n 5",
+  ], {});
+  assert.equal(single.kind, "exec");
+  if (single.kind === "exec") {
+    assert.equal(single.hosts.length, 2);
+    assert.equal(single.command, "df -h | head -n 5");
+    assert.equal(single.sudo, true);
+    assert.equal(single.cwd, "/srv/app");
+    assert.equal(single.concurrency, 2);
+    assert.equal(single.failFast, true);
+    assert.equal(single.timeout, 5000);
+  }
+
+  const multi = parseCliArgs(["exec", "deploy@web1", "--", "systemctl", "is-active", "nginx"], {});
+  assert.equal(multi.kind, "exec");
+  if (multi.kind === "exec") {
+    assert.deepEqual(multi.command, ["systemctl", "is-active", "nginx"]);
+    assert.equal(multi.sudo, false);
+  }
+
+  assert.throws(() => parseCliArgs(["exec", "deploy@web1"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["exec", "deploy@web1", "--"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["exec", "--", "uptime"], {}), ConfigError);
+});
+
+test("runCli exec runs command across hosts, prints per-host output, and reports exit code", async () => {
+  const seenCommands: string[] = [];
+  const okOut: string[] = [];
+  const okCode = await runCli(
+    ["exec", "deploy@web1", "--sudo", "--cwd", "/srv/app", "--lang", "en", "--", "uptime"],
+    {
+      stdout: (line) => okOut.push(line),
+      stderr: (line) => { throw new Error(line); },
+      connect: async () => ({
+        exec: async (command) => {
+          seenCommands.push(command);
+          return { code: 0, stdout: "up 10 days\n", stderr: "", duration: 12 };
+        },
+        putFile: async () => {},
+        close: async () => {},
+      }),
+    },
+  );
+  assert.equal(okCode, 0);
+  assert.equal(seenCommands[0], "sudo -n -- sh -c 'cd /srv/app && uptime'");
+  assert.match(okOut.join("\n"), /=== deploy@web1 \(ok, 12ms\) ===\nup 10 days/);
+  assert.match(okOut.join("\n"), /Summary: 1\/1 hosts ok/);
+
+  const mixedOut: string[] = [];
+  const mixedCode = await runCli(
+    ["exec", "deploy@web1", "deploy@web2", "deploy@web3", "--lang", "en", "--", "check"],
+    {
+      stdout: (line) => mixedOut.push(line),
+      stderr: (line) => { throw new Error(line); },
+      connect: async (cfg) => {
+        if (cfg.host === "web3") throw new Error("connection refused");
+        return {
+          exec: async () => cfg.host === "web1"
+            ? { code: 0, stdout: "healthy\n", stderr: "", duration: 5 }
+            : { code: 2, stdout: "", stderr: "permission denied\n", duration: 8 },
+          putFile: async () => {},
+          close: async () => {},
+        };
+      },
+    },
+  );
+  assert.equal(mixedCode, 1);
+  const joined = mixedOut.join("\n");
+  assert.match(joined, /=== deploy@web1 \(ok, 5ms\) ===\nhealthy/);
+  assert.match(joined, /=== deploy@web2 \(exit 2, 8ms\) ===\n\[stderr\]\npermission denied/);
+  assert.match(joined, /=== deploy@web3 \(error, .+\) ===\nError: connection refused/);
+  assert.match(joined, /Summary: 1\/3 hosts ok/);
+});

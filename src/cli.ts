@@ -6,12 +6,15 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { ConfigError, VaultError } from "./errors.ts";
+import { CommandError, ConfigError, VaultError } from "./errors.ts";
 import { detectLanguage, t } from "./i18n.ts";
 import { promptHidden } from "./prompt.ts";
-import { formatError } from "./report.ts";
+import { formatDuration, formatError } from "./report.ts";
+import { runScenario } from "./scenario.ts";
+import { formatCommand } from "./shell.ts";
 import { parseHostSpec } from "./ssh/auth.ts";
-import type { CliContext, HostConfig, Language } from "./types.ts";
+import type { SshClient } from "./ssh/client.ts";
+import type { CliContext, Command, HostConfig, Language } from "./types.ts";
 import { CLI_CONTEXT_SYMBOL } from "./types.ts";
 import {
   decryptVault,
@@ -30,6 +33,7 @@ type CliIO = {
   stderr?: (s: string) => void;
   promptPassword?: (prompt: string) => Promise<string>;
   editor?: string;
+  connect?: (cfg: HostConfig) => Promise<SshClient>;
 };
 
 export type VaultSubcommand = "encrypt" | "decrypt" | "view" | "edit";
@@ -38,6 +42,18 @@ export type ParsedCli =
   | { kind: "help"; lang: Language }
   | { kind: "types"; dir: string; lang: Language }
   | { kind: "vault"; action: VaultSubcommand; file: string; output?: string; vaultKeyFile?: string; lang: Language }
+  | {
+    kind: "exec";
+    hosts: HostConfig[];
+    command: Command;
+    sudo: boolean;
+    cwd?: string;
+    askPass: boolean;
+    concurrency?: number;
+    failFast: boolean;
+    timeout?: number;
+    lang: Language;
+  }
   | {
     kind: "run";
     script: string;
@@ -120,6 +136,8 @@ export function parseCliArgs(
       concurrency: { type: "string", short: "c" },
       "fail-fast": { type: "boolean", default: false },
       timeout: { type: "string" },
+      sudo: { type: "boolean", default: false },
+      cwd: { type: "string" },
       dry: { type: "boolean", default: false },
       "ask-pass": { type: "boolean", default: false },
       lang: { type: "string" },
@@ -152,8 +170,9 @@ export function parseCliArgs(
       lang,
     };
   }
-  const script = positionals[0];
-  if (script === undefined) throw new ConfigError(t(lang, "cli.missingScript"));
+  const isExec = positionals[0] === "exec";
+  const script = isExec ? undefined : positionals[0];
+  if (!isExec && script === undefined) throw new ConfigError(t(lang, "cli.missingScript"));
   const rawHosts: HostConfig[] = [];
   for (const filePath of values.hosts ?? []) {
     rawHosts.push(...loadHostsFromFile(filePath, lang));
@@ -191,9 +210,25 @@ export function parseCliArgs(
   const timeout = values.timeout === undefined
     ? undefined
     : parsePositiveInt(values.timeout, t(lang, "cli.invalidTimeout", { value: values.timeout }));
+  if (isExec) {
+    if (scriptArgs.length === 0) throw new ConfigError(t(lang, "cli.execMissingCommand"));
+    const command: Command = scriptArgs.length === 1 ? scriptArgs[0]! : scriptArgs;
+    return {
+      kind: "exec",
+      hosts,
+      command,
+      sudo: values.sudo,
+      ...(values.cwd === undefined ? {} : { cwd: values.cwd }),
+      askPass: values["ask-pass"],
+      ...(concurrency === undefined ? {} : { concurrency }),
+      failFast: values["fail-fast"],
+      ...(timeout === undefined ? {} : { timeout }),
+      lang,
+    };
+  }
   return {
     kind: "run",
-    script,
+    script: script!,
     hosts,
     dryRun: values.dry,
     askPass: values["ask-pass"],
@@ -205,6 +240,82 @@ export function parseCliArgs(
     ...(timeout === undefined ? {} : { timeout }),
     lang,
   };
+}
+
+export async function runExecCommand(
+  params: {
+    hosts: HostConfig[];
+    command: Command;
+    sudo?: boolean;
+    cwd?: string;
+    askPass?: boolean;
+    concurrency?: number;
+    failFast?: boolean;
+    timeout?: number;
+    lang?: Language;
+  },
+  io: CliIO = {},
+): Promise<number> {
+  const lang = params.lang ?? detectLanguage();
+  const stdout = io.stdout ?? ((text: string) => console.log(text));
+  const password = params.askPass
+    ? await (io.promptPassword ?? promptHidden)(t(lang, "cli.askPassPrompt"))
+    : undefined;
+  const hosts = password === undefined
+    ? params.hosts
+    : params.hosts.map((host) => ({ ...host, password }));
+  const printedHosts = new Set<string>();
+  const report = await runScenario(
+    async (h) => {
+      const result = await h.read(params.command, {
+        sudo: params.sudo,
+        cwd: params.cwd,
+        check: false,
+      });
+      printedHosts.add(h.name);
+      const lines = [
+        result.code === 0
+          ? t(lang, "exec.hostOk", { host: h.name, duration: formatDuration(result.duration) })
+          : t(lang, "exec.hostExit", { host: h.name, code: result.code, duration: formatDuration(result.duration) }),
+      ];
+      const out = result.stdout.replace(/\r?\n$/, "");
+      const err = result.stderr.replace(/\r?\n$/, "");
+      if (out.length > 0) lines.push(out);
+      if (err.length > 0) {
+        lines.push("[stderr]");
+        lines.push(err);
+      }
+      stdout(lines.join("\n"));
+      if (result.code !== 0) {
+        throw new CommandError({ command: formatCommand(params.command), ...result });
+      }
+    },
+    {
+      hosts,
+      concurrency: params.concurrency,
+      failFast: params.failFast,
+      timeout: params.timeout,
+      lang,
+      progress: false,
+    },
+    io.connect ? { connect: io.connect } : undefined,
+  );
+  for (const hostReport of report.hosts) {
+    if (!printedHosts.has(hostReport.host) && hostReport.error !== undefined) {
+      const lines = [
+        t(lang, "exec.hostError", { host: hostReport.host, duration: formatDuration(hostReport.duration) }),
+        t(lang, "report.error", { error: formatError(hostReport.error) }),
+      ];
+      stdout(lines.join("\n"));
+    }
+  }
+  const ok = report.hosts.filter((host) => host.status !== "failed").length;
+  stdout(t(lang, "report.summary", {
+    ok,
+    total: report.hosts.length,
+    duration: formatDuration(report.duration),
+  }));
+  return report.ok ? 0 : 1;
 }
 
 export async function runVaultCommand(
@@ -367,7 +478,9 @@ export async function runCli(
     if (parsed.kind === "vault") {
       return await runVaultCommand(parsed, io);
     }
-
+    if (parsed.kind === "exec") {
+      return await runExecCommand(parsed, io);
+    }
     const cliModuleUrl = import.meta.url;
     const entryUrl = io.entryUrl ?? new URL(
       cliModuleUrl.endsWith(".ts") ? "./index.ts" : "./index.js",

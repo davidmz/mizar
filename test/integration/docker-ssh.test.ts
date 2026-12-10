@@ -337,4 +337,24 @@ test("Docker SSH integration", async (t) => {
       await rm(localDir, { recursive: true, force: true });
     }
   });
+  await t.test("runs built CLI mizar exec command over SSH", () => {
+    const res = spawnSync(
+      process.execPath,
+      [
+        join(repoRoot, "dist", "cli.js"),
+        "exec",
+        `deploy@127.0.0.1:${port}`,
+        "-i", keyPath,
+        "--host-key", `127.0.0.1:${port}=${fingerprint}`,
+        "--lang", "en",
+        "--",
+        "echo hello-from-exec && uname -s",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /=== deploy@127\.0\.0\.1:\d+ \(ok, .+\) ===/);
+    assert.match(res.stdout, /Linux/);
+    assert.match(res.stdout, /Summary: 1\/1 hosts ok/);
+  });
 });
