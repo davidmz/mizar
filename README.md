@@ -1,0 +1,206 @@
+# Mizar
+
+TypeScript SSH automation library and CLI for Debian/Ubuntu servers.
+
+Write standalone `.ts` deployment and provisioning scripts with full type safety, idempotent `ensure*` primitives, dry-run support, and automatic transactional rollbacks — without needing `package.json` or `node_modules` next to your scripts.
+
+- **Node.js 24+** native TypeScript execution (`@davidmz/mizar` is resolved automatically by the CLI).
+- **Safe by default:** strict `known_hosts` / `--host-key` SHA-256 verification, POSIX shell escaping for argv arrays, atomic file uploads (`0600` temp file → `chown`/`chmod` → `mv -f`), and `sudo -n` with `cwd`/`env` applied inside `sudo`.
+- **Automatic rollbacks:** reversible operations (`ensureFile`, `ensureLine`) register undo & cleanup hooks automatically when called inside `run.attempt()`.
+- **Bilingual reports:** English and Russian (`--lang en|ru`, or auto-detected from `LC_ALL`/`LANG`).
+
+## Requirements
+
+- Node.js `>= 24.0.0`
+- Target hosts running Debian or Ubuntu with OpenSSH (`sshd`)
+
+## Installation
+
+```bash
+npm install -g @davidmz/mizar
+```
+
+Or run without installing globally:
+
+```bash
+npx @davidmz/mizar deploy.ts deploy@app.example.com --dry
+```
+
+### Editor types for standalone scripts
+
+For a folder containing standalone `.ts` scripts without `node_modules`, generate a self-contained `mizar.d.ts`:
+
+```bash
+mizar types ./deploy
+```
+
+(If `node_modules/@davidmz/mizar` is already present in the directory or an ancestor, `mizar types` skips generation.)
+
+## Quick Start
+
+```ts
+// deploy/release.ts
+import { scenario } from "@davidmz/mizar";
+
+await scenario(async (h, run) => {
+  await run.attempt(
+    async () => {
+      await h.ensureFile({
+        path: "/etc/caddy/sites/app.caddy",
+        src: "./app.caddy",
+        owner: "root",
+        group: "root",
+        mode: "644",
+        sudo: true,
+      });
+
+      await run.step("reload caddy", async () => {
+        await h.exec(["caddy", "validate", "--config", "/etc/caddy/Caddyfile"], { sudo: true });
+        await h.exec(["systemctl", "reload", "caddy"], { sudo: true });
+      });
+    },
+    async () => {
+      // Called only if at least one step was rolled back and all rollbacks succeeded.
+      await h.exec(["systemctl", "reload", "caddy"], { sudo: true });
+    },
+  );
+});
+```
+
+Run in dry-run mode first, then apply:
+
+```bash
+mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com --dry
+mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com
+```
+
+## CLI
+
+```text
+mizar <script.ts> <hosts...> [options]
+mizar types [dir]
+```
+
+Host format: `user@host` or `user@host:port`.
+
+| Option | Description |
+| --- | --- |
+| `-i, --identity <path>` | SSH private key file |
+| `--host-key <host=SHA256:...>` | Expected server host key fingerprint (repeatable; matches `host`, `host:port`, or `user@host`) |
+| `--dry` | Dry-run mode (no remote changes; `h.read` still runs, `h.exec`/`h.upload` are skipped) |
+| `--ask-pass` | Prompt for SSH password (hidden input) |
+| `--lang <en\|ru>` | Output language (defaults to `LC_ALL`/`LANG`, fallback `en`) |
+| `-h, --help` | Show help |
+
+### SSH Authentication & Host Keys
+
+1. **Authentication order:** explicit `-i` / `privateKey` → `password` (`--ask-pass`) → SSH agent (`SSH_AUTH_SOCK`, or `\\.\pipe\openssh-ssh-agent` on Windows) → `~/.ssh/id_ed25519` → `~/.ssh/id_rsa`.
+2. **Host key verification:** explicit `--host-key` / `HostConfig.hostKey` takes priority; otherwise `~/.ssh/known_hosts` is checked (supporting `[host]:port`, comma-separated patterns, and `|1|...` hashed entries). Unknown or mismatched keys fail with `HostKeyError`.
+
+## API Overview
+
+### `scenario(fn, opts?)`
+
+Runs `fn(h, run)` against target hosts and returns a `Report`. When invoked via CLI, hosts/flags come from CLI arguments and each `scenario()` call prints its report and contributes to the exit code.
+
+```ts
+const report = await scenario(
+  async (h, run) => {
+    // ...
+  },
+  {
+    hosts: ["deploy@web1", { host: "web2", user: "deploy", port: 2222 }],
+    dryRun: false,
+    concurrency: 5,
+    timeout: 60_000,
+    failFast: false,
+    plugins: [],
+    lang: "en",
+  },
+);
+```
+
+### Host Transport (`h`)
+
+- `h.name` — display label for the host.
+- `h.read(cmd, opts?)` — executes a read-only command **even in dry-run**. Returns `{ code, stdout, stderr, duration }`. Throws `CommandError` on non-zero exit unless `check: false`.
+- `h.exec(cmd, opts?)` — executes a mutating command. In dry-run returns `{ status: "planned" }`; otherwise `{ status: "changed", code, stdout, stderr, duration }`.
+- `h.upload(source, dest, opts?)` — atomically uploads `{ src }` or `{ content }` to `dest` (`owner`, `group`, `mode`, `sudo`). Skipped in dry-run.
+
+`cmd` accepts either `string[]` (safely POSIX-escaped) or `string` (executed via `sh -c`). `opts` supports `{ cwd, env, sudo, timeout, stdin, check }`.
+
+### Run Context (`run`)
+
+- `run.dryRun` — `true` in dry-run mode.
+- `run.inAttempt` — `true` while executing inside `run.attempt()`.
+- `run.step(name, fn)` — creates a timed, nestable step in the report (tracked via `AsyncLocalStorage`, safe across `Promise.all`).
+- `run.attempt(body, restore?)` — runs `body`; if it throws, executes registered `onUndo` callbacks in LIFO order, then calls `restore` if at least one undo ran and all succeeded. Always runs registered `cleanup` callbacks in LIFO order (cleanup failures become report warnings). Nested `attempt()` throws `NestedAttemptError`.
+- `run.onUndo(undo, cleanup?)` — registers an undo action and optional cleanup inside the active `attempt` (no-op outside `attempt` or in dry-run).
+- `run.log(message)` — records a log message.
+
+### Built-in Plugins
+
+All built-in methods are attached to `h` automatically:
+
+| Method | Description | Reversible in `attempt` |
+| --- | --- | --- |
+| `h.os()` | Reads and caches `/etc/os-release` (`{ id, codename, version }`) | — |
+| `h.ensureFile({ path, src \| content, owner?, group?, mode?, ifMissing?, sudo? })` | Idempotent file upload via `stat` + `sha256sum` | Yes |
+| `h.ensureLine({ path, line, sudo? })` | Ensures a single line exists in a file (preserves metadata; rejects `\r`/`\n`) | Yes |
+| `h.ensureDir({ path, owner?, group?, mode?, sudo? })` | Ensures directory exists with given owner/group/mode | No |
+| `h.ensureAptRepo({ name, key, source, sudo? })` | Installs APT keyring and `.list` entry under `/etc/apt/` | No |
+| `h.ensurePackages(names, { sudo? })` | Installs missing APT packages (runs `apt-get update` at most once per host) | No |
+| `h.ensureService(name, { running?, enabled?, sudo? })` | Manages systemd service state (`start`/`stop`/`enable`/`disable`) | No |
+| `h.ensureUser({ name, groups?, shell?, sudo? })` | Creates or updates a system user (`useradd` / `usermod --append`) | No |
+| `h.ensureAuthorizedKey({ user, key, sudo? })` | Ensures an SSH public key is present in `~/.ssh/authorized_keys` | No |
+
+### Custom Plugins
+
+```ts
+import { plugin, scenario, changed, unchanged, type HostWith, type Run } from "@davidmz/mizar";
+
+const docker = plugin((h, run) => ({
+  async ensureNetwork(name: string) {
+    return run.step(`docker network ${name}`, async () => {
+      const check = await h.read(["docker", "network", "inspect", name], { check: false });
+      if (check.code === 0) return unchanged(`${name} exists`);
+      if (run.dryRun) return { status: "planned" as const, message: `create ${name}` };
+      await h.exec(["docker", "network", "create", name]);
+      return changed(`created ${name}`);
+    });
+  },
+}));
+
+async function setup(h: HostWith<typeof docker>, _run: Run) {
+  await h.ensureNetwork("app-net");
+}
+
+await scenario(setup, { plugins: [docker] });
+```
+
+Method name collisions with `Host` or other plugins throw `PluginConflictError` before the scenario body starts.
+
+### Error Classes
+
+All errors extend `MizarError`:
+- `CommandError` — non-zero command exit (`command`, `code`, `stdout`, `stderr`, `duration`)
+- `RollbackError` — rollback or `restore` failed (`cause` = original error, `errors` = rollback failures)
+- `HostKeyError` — unknown or mismatched SSH host key (`host`, `fingerprint`, `reason`)
+- `PluginConflictError` — duplicate plugin method name (`methodName`)
+- `NestedAttemptError` — nested `run.attempt()` call
+- `HostTimeoutError` — per-host `timeout` exceeded (`host`, `timeout`)
+- `ConfigError` — invalid CLI flags, host specs, or options
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm run build
+npm test
+npm run test:integration   # requires local Docker daemon
+```
+
+## License
+
+[MIT](LICENSE)

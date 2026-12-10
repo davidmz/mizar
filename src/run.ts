@@ -1,0 +1,135 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { NestedAttemptError, RollbackError } from "./errors.ts";
+import type { RollbackReport, Run, StepReport, StepStatus } from "./types.ts";
+
+type AttemptState = {
+  undos: Array<{ step: string; undo: () => Promise<unknown> }>;
+  cleanups: Array<() => Promise<unknown>>;
+};
+
+type Scope = { parentStep?: StepReport; attempt?: AttemptState };
+
+export type RunOptions = { dryRun: boolean; onLog?: (msg: string) => void };
+export type RunReport = {
+  steps: StepReport[];
+  rollbacks: RollbackReport[];
+  warnings: string[];
+  logs: string[];
+};
+
+export function aggregateStatus(steps: readonly StepReport[], hasError = false): StepStatus {
+  if (hasError || steps.some((step) => step.status === "failed")) return "failed";
+  if (steps.some((step) => step.status === "changed")) return "changed";
+  if (steps.some((step) => step.status === "planned")) return "planned";
+  return "unchanged";
+}
+
+export class RunController {
+  readonly run: Run;
+  private readonly scope = new AsyncLocalStorage<Scope>();
+  private readonly opts: RunOptions;
+  private readonly report: RunReport = { steps: [], rollbacks: [], warnings: [], logs: [] };
+
+  constructor(opts: RunOptions) {
+    this.opts = opts;
+    this.run = {
+      dryRun: opts.dryRun,
+      get inAttempt() { return Boolean(thisController.scope.getStore()?.attempt); },
+      step: this.step.bind(this),
+      attempt: this.attempt.bind(this),
+      onUndo: this.onUndo.bind(this),
+      log: this.log.bind(this),
+    };
+    const thisController = this;
+  }
+
+  getReport(): RunReport {
+    return this.report;
+  }
+
+  private log(message: string): void {
+    this.report.logs.push(message);
+    this.opts.onLog?.(message);
+  }
+
+  private async step<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    const current = this.scope.getStore() ?? {};
+    const node: StepReport = { name, status: "unchanged", duration: 0, steps: [] };
+    (current.parentStep?.steps ?? this.report.steps).push(node);
+    const started = performance.now();
+    try {
+      const value = await this.scope.run({ ...current, parentStep: node }, fn);
+      if (value !== null && typeof value === "object" && "status" in value &&
+          (value.status === "unchanged" || value.status === "planned" || value.status === "changed")) {
+        node.status = value.status;
+        if ("message" in value && typeof value.message === "string") node.message = value.message;
+      } else {
+        node.status = aggregateStatus(node.steps);
+      }
+      return value;
+    } catch (err) {
+      node.status = "failed";
+      node.error = err;
+      throw err;
+    } finally {
+      node.duration = performance.now() - started;
+    }
+  }
+
+  private async attempt<T>(body: () => Promise<T>, restore?: () => Promise<unknown>): Promise<T> {
+    const current = this.scope.getStore() ?? {};
+    if (current.attempt) throw new NestedAttemptError();
+    const attempt: AttemptState = { undos: [], cleanups: [] };
+    try {
+      return await this.scope.run({ ...current, attempt }, body);
+    } catch (bodyError) {
+      if (!this.opts.dryRun) {
+        const rollbackErrors: unknown[] = [];
+        let allSucceeded = true;
+        for (const entry of attempt.undos.reverse()) {
+          try {
+            await entry.undo();
+            this.report.rollbacks.push({ step: entry.step, ok: true });
+          } catch (error) {
+            allSucceeded = false;
+            rollbackErrors.push(error);
+            this.report.rollbacks.push({ step: entry.step, ok: false, error });
+          }
+        }
+        if (attempt.undos.length > 0 && allSucceeded && restore) {
+          try {
+            await restore();
+          } catch (error) {
+            rollbackErrors.push(error);
+            this.report.rollbacks.push({ step: "restore", ok: false, error });
+          }
+        }
+        if (rollbackErrors.length) throw new RollbackError(bodyError, rollbackErrors);
+      }
+      throw bodyError;
+    } finally {
+      if (!this.opts.dryRun) {
+        for (const cleanup of attempt.cleanups.reverse()) {
+          try {
+            await cleanup();
+          } catch (error) {
+            this.report.warnings.push(`Cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+    }
+  }
+
+  private onUndo(undo: () => Promise<unknown>, cleanup?: () => Promise<unknown>): void {
+    if (this.opts.dryRun) return;
+    const current = this.scope.getStore();
+    if (!current?.attempt) return;
+    current.attempt.undos.push({ step: current.parentStep?.name ?? "undo", undo });
+    if (cleanup) current.attempt.cleanups.push(cleanup);
+  }
+}
+
+export function createRun(opts: RunOptions): { run: Run; getReport(): RunReport } {
+  const controller = new RunController(opts);
+  return { run: controller.run, getReport: () => controller.getReport() };
+}
