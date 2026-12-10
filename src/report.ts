@@ -1,6 +1,7 @@
 import { RollbackError } from "./errors.ts";
 import { statusLabel, t } from "./i18n.ts";
 import type { HostReport, Language, Report, StepReport } from "./types.ts";
+import { redactSecrets } from "./vault.ts";
 
 export function formatDuration(ms: number): string {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(2)}s`;
@@ -69,5 +70,5 @@ export function formatReport(report: Report, lang: Language): string {
     total: report.hosts.length,
     duration: formatDuration(report.duration),
   }));
-  return lines.join("\n");
+  return redactSecrets(lines.join("\n"));
 }

@@ -12,6 +12,7 @@ import { formatReport } from "./report.ts";
 import { aggregateStatus, createRun } from "./run.ts";
 import { formatHostLabel, parseHostSpec } from "./ssh/auth.ts";
 import { connectSsh, type SshClient } from "./ssh/client.ts";
+import { registerSecretsRecord } from "./vault.ts";
 import type { CliContext, Host, HostConfig, MergePlugins, Plugin, Report, Run, ScenarioOptions } from "./types.ts";
 import { CLI_CONTEXT_SYMBOL } from "./types.ts";
 
@@ -28,6 +29,8 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   const hosts = opts?.hosts ? opts.hosts.map(parseHostSpec) : (cli?.hosts ?? []);
   const dryRun = opts?.dryRun ?? cli?.dryRun ?? false;
   const lang = opts?.lang ?? cli?.lang ?? detectLanguage();
+  const secrets: Record<string, string> = { ...(cli?.secrets ?? {}), ...(opts?.secrets ?? {}) };
+  registerSecretsRecord(secrets);
   const concurrency = opts?.concurrency ?? 5;
   const timeout = opts?.timeout;
   const failFast = opts?.failFast ?? false;
@@ -48,7 +51,7 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   async function executeHost(hostConfig: HostConfig, index: number): Promise<void> {
     const hostLabel = formatHostLabel(hostConfig);
     const hostStarted = performance.now();
-    const runController = createRun({ dryRun });
+    const runController = createRun({ dryRun, secrets });
     let client: SshClient | undefined;
     let error: unknown;
     let attachingPlugins = false;

@@ -99,3 +99,9 @@ export class ConfigError extends MizarError {
     super(message);
   }
 }
+
+export class VaultError extends MizarError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}

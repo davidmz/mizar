@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { NestedAttemptError, RollbackError } from "./errors.ts";
+import { ConfigError, NestedAttemptError, RollbackError } from "./errors.ts";
+import { redactSecrets } from "./vault.ts";
 import type { RollbackReport, Run, StepReport, StepStatus } from "./types.ts";
 
 type AttemptState = {
@@ -9,7 +10,11 @@ type AttemptState = {
 
 type Scope = { parentStep?: StepReport; attempt?: AttemptState };
 
-export type RunOptions = { dryRun: boolean; onLog?: (msg: string) => void };
+export type RunOptions = {
+  dryRun: boolean;
+  secrets?: Record<string, string>;
+  onLog?: (msg: string) => void;
+};
 export type RunReport = {
   steps: StepReport[];
   rollbacks: RollbackReport[];
@@ -32,15 +37,23 @@ export class RunController {
 
   constructor(opts: RunOptions) {
     this.opts = opts;
+    const secrets: Readonly<Record<string, string>> = Object.freeze({ ...(opts.secrets ?? {}) });
+    const thisController = this;
     this.run = {
       dryRun: opts.dryRun,
       get inAttempt() { return Boolean(thisController.scope.getStore()?.attempt); },
+      secrets,
+      secret(name: string): string {
+        if (!Object.hasOwn(secrets, name)) {
+          throw new ConfigError(`Secret "${name}" is not defined`);
+        }
+        return secrets[name]!;
+      },
       step: this.step.bind(this),
       attempt: this.attempt.bind(this),
       onUndo: this.onUndo.bind(this),
       log: this.log.bind(this),
     };
-    const thisController = this;
   }
 
   getReport(): RunReport {
@@ -48,8 +61,9 @@ export class RunController {
   }
 
   private log(message: string): void {
-    this.report.logs.push(message);
-    this.opts.onLog?.(message);
+    const safe = redactSecrets(message, Object.values(this.run.secrets));
+    this.report.logs.push(safe);
+    this.opts.onLog?.(safe);
   }
 
   private async step<T>(name: string, fn: () => Promise<T>): Promise<T> {

@@ -1,26 +1,53 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { ConfigError } from "./errors.ts";
+import { ConfigError, VaultError } from "./errors.ts";
 import { detectLanguage, t } from "./i18n.ts";
+import { promptHidden } from "./prompt.ts";
 import { formatError } from "./report.ts";
 import { parseHostSpec } from "./ssh/auth.ts";
 import type { CliContext, HostConfig, Language } from "./types.ts";
 import { CLI_CONTEXT_SYMBOL } from "./types.ts";
+import {
+  decryptVault,
+  encryptVault,
+  isVaultContent,
+  parseSecretsContent,
+  redactSecrets,
+  registerSecretsRecord,
+  resolveVaultPassword,
+} from "./vault.ts";
+
+export { promptHidden };
 
 type CliIO = {
   stdout?: (s: string) => void;
   stderr?: (s: string) => void;
   promptPassword?: (prompt: string) => Promise<string>;
+  editor?: string;
 };
+
+export type VaultSubcommand = "encrypt" | "decrypt" | "view" | "edit";
 
 export type ParsedCli =
   | { kind: "help"; lang: Language }
   | { kind: "types"; dir: string; lang: Language }
-  | { kind: "run"; script: string; hosts: HostConfig[]; dryRun: boolean; askPass: boolean; lang: Language };
+  | { kind: "vault"; action: VaultSubcommand; file: string; output?: string; vaultKeyFile?: string; lang: Language }
+  | {
+    kind: "run";
+    script: string;
+    hosts: HostConfig[];
+    dryRun: boolean;
+    askPass: boolean;
+    secretFiles: string[];
+    vaultKeyFile?: string;
+    lang: Language;
+  };
 export function parseHostsFile(content: string): Array<{ spec: string; line: number }> {
   const entries: Array<{ spec: string; line: number }> = [];
   const lines = content.replace(/^\uFEFF/, "").split(/\r?\n/);
@@ -71,6 +98,9 @@ export function parseCliArgs(
     options: {
       help: { type: "boolean", short: "h" },
       hosts: { type: "string", short: "H", multiple: true },
+      secrets: { type: "string", multiple: true },
+      "vault-key": { type: "string" },
+      output: { type: "string", short: "o" },
       identity: { type: "string", short: "i" },
       "host-key": { type: "string", multiple: true },
       dry: { type: "boolean", default: false },
@@ -87,9 +117,26 @@ export function parseCliArgs(
   if (positionals[0] === "types") {
     return { kind: "types", dir: resolve(positionals[1] ?? process.cwd()), lang };
   }
+  if (positionals[0] === "vault") {
+    const action = positionals[1];
+    if (action !== "encrypt" && action !== "decrypt" && action !== "view" && action !== "edit") {
+      throw new ConfigError(t(lang, "cli.vaultUnknownSubcommand", { value: action ?? "" }));
+    }
+    const file = positionals[2];
+    if (file === undefined) {
+      throw new ConfigError(t(lang, "cli.vaultMissingFile"));
+    }
+    return {
+      kind: "vault",
+      action,
+      file,
+      ...(values.output === undefined ? {} : { output: values.output }),
+      ...(values["vault-key"] === undefined ? {} : { vaultKeyFile: values["vault-key"] }),
+      lang,
+    };
+  }
   const script = positionals[0];
   if (script === undefined) throw new ConfigError(t(lang, "cli.missingScript"));
-
   const rawHosts: HostConfig[] = [];
   for (const filePath of values.hosts ?? []) {
     rawHosts.push(...loadHostsFromFile(filePath, lang));
@@ -121,78 +168,104 @@ export function parseCliArgs(
       ...(hostKey === undefined ? {} : { hostKey }),
     };
   });
-  return { kind: "run", script, hosts, dryRun: values.dry, askPass: values["ask-pass"], lang };
+  return {
+    kind: "run",
+    script,
+    hosts,
+    dryRun: values.dry,
+    askPass: values["ask-pass"],
+    secretFiles: values.secrets ?? [],
+    ...(values["vault-key"] === undefined ? {} : { vaultKeyFile: values["vault-key"] }),
+    lang,
+  };
 }
 
-export function promptHidden(prompt: string): Promise<string> {
-  const { promise, resolve: resolvePrompt, reject: rejectPrompt } = Promise.withResolvers<string>();
-  const { stdin, stderr } = process;
-  stderr.write(prompt);
-  if (!stdin.isTTY) {
-    let buf = "";
-    const cleanup = () => {
-      stdin.off("data", onData);
-      stdin.off("end", onEnd);
-      stdin.off("error", onError);
-    };
-    const onData = (chunk: Buffer | string) => {
-      buf += chunk.toString();
-      const nl = buf.indexOf("\n");
-      if (nl !== -1) {
-        cleanup();
-        resolvePrompt(buf.slice(0, nl).replace(/\r$/, ""));
-      }
-    };
-    const onEnd = () => {
-      cleanup();
-      resolvePrompt(buf.replace(/\r?\n$/, ""));
-    };
-    const onError = (err: Error) => {
-      cleanup();
-      rejectPrompt(err);
-    };
-    stdin.on("data", onData);
-    stdin.once("end", onEnd);
-    stdin.once("error", onError);
-    stdin.resume();
-    return promise;
+export async function runVaultCommand(
+  params: {
+    action: VaultSubcommand;
+    file: string;
+    output?: string;
+    vaultKeyFile?: string;
+    lang?: Language;
+  },
+  io: CliIO = {},
+): Promise<number> {
+  const lang = params.lang ?? detectLanguage();
+  const stdout = io.stdout ?? ((text: string) => console.log(text));
+  const filePath = resolve(params.file);
+  const outPath = resolve(params.output ?? params.file);
+
+  if (params.action === "encrypt") {
+    const raw = await readFile(filePath);
+    if (isVaultContent(raw)) {
+      throw new VaultError(`File "${params.file}" is already encrypted`);
+    }
+    const password = await resolveVaultPassword({
+      keyFile: params.vaultKeyFile,
+      confirm: true,
+      lang,
+      promptPassword: io.promptPassword,
+    });
+    await writeFile(outPath, encryptVault(raw, password), "utf8");
+    stdout(t(lang, "cli.vaultEncrypted", { path: outPath }));
+    return 0;
   }
 
-  const wasRaw = stdin.isRaw;
-  stdin.setRawMode(true);
-  stdin.resume();
-  let value = "";
-  const cleanup = () => {
-    stdin.off("data", onData);
-    stdin.setRawMode(wasRaw);
-    stdin.pause();
-  };
-  const onData = (chunk: Buffer | string) => {
-    const str = chunk.toString("utf8");
-    for (const ch of str) {
-      if (ch === "\r" || ch === "\n") {
-        stderr.write("\n");
-        cleanup();
-        resolvePrompt(value);
-        return;
-      }
-      if (ch === "\u0003") {
-        stderr.write("\n");
-        cleanup();
-        rejectPrompt(new Error("Password prompt cancelled"));
-        return;
-      }
-      if (ch === "\u007f" || ch === "\b") {
-        value = value.slice(0, -1);
-      } else {
-        value += ch;
-      }
-    }
-  };
-  stdin.on("data", onData);
-  return promise;
-}
+  if (params.action === "decrypt") {
+    const raw = await readFile(filePath, "utf8");
+    const password = await resolveVaultPassword({
+      keyFile: params.vaultKeyFile,
+      lang,
+      promptPassword: io.promptPassword,
+    });
+    const plain = decryptVault(raw, password);
+    await writeFile(outPath, plain);
+    stdout(t(lang, "cli.vaultDecrypted", { path: outPath }));
+    return 0;
+  }
 
+  if (params.action === "view") {
+    const raw = await readFile(filePath, "utf8");
+    const password = await resolveVaultPassword({
+      keyFile: params.vaultKeyFile,
+      lang,
+      promptPassword: io.promptPassword,
+    });
+    const plain = decryptVault(raw, password);
+    stdout(Buffer.from(plain).toString("utf8").replace(/\r?\n$/, ""));
+    return 0;
+  }
+
+  // edit
+  const exists = existsSync(filePath);
+  const password = await resolveVaultPassword({
+    keyFile: params.vaultKeyFile,
+    confirm: !exists,
+    lang,
+    promptPassword: io.promptPassword,
+  });
+  const initial = exists ? decryptVault(await readFile(filePath, "utf8"), password) : Buffer.alloc(0);
+  const dir = await mkdtemp(join(tmpdir(), "mizar-vault-edit-"));
+  const tempFile = join(dir, basename(filePath));
+  try {
+    await writeFile(tempFile, initial, { mode: 0o600 });
+    const editorCmd = io.editor ?? process.env.VISUAL ?? process.env.EDITOR ?? (process.platform === "win32" ? "notepad" : "vi");
+    const parts = editorCmd.trim().split(/\s+/);
+    const bin = parts[0]!;
+    const args = [...parts.slice(1), tempFile];
+    const res = spawnSync(bin, args, { stdio: "inherit" });
+    if (res.error) throw res.error;
+    if (res.status !== 0) {
+      throw new VaultError(`Editor "${editorCmd}" exited with code ${res.status ?? 1}`);
+    }
+    const updated = await readFile(tempFile);
+    await writeFile(filePath, encryptVault(updated, password), "utf8");
+    stdout(t(lang, "cli.vaultUpdated", { path: filePath }));
+    return 0;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 export async function runTypesCommand(
   targetDir: string,
   opts: {
@@ -233,12 +306,14 @@ export async function runTypesCommand(
 }
 
 let hookRegistered = false;
+let currentEntryUrl = "";
 
 export function registerMizarHook(entryUrl: string): void {
+  currentEntryUrl = entryUrl;
   if (hookRegistered) return;
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier === "@davidmz/mizar") return { url: entryUrl, shortCircuit: true };
+      if (specifier === "@davidmz/mizar") return { url: currentEntryUrl, shortCircuit: true };
       return nextResolve(specifier, context);
     },
   });
@@ -262,6 +337,9 @@ export async function runCli(
     if (parsed.kind === "types") {
       return await runTypesCommand(parsed.dir, { lang: parsed.lang, stdout, stderr });
     }
+    if (parsed.kind === "vault") {
+      return await runVaultCommand(parsed, io);
+    }
 
     const cliModuleUrl = import.meta.url;
     const entryUrl = io.entryUrl ?? new URL(
@@ -281,10 +359,27 @@ export async function runCli(
       lang: parsed.lang,
       reports: [],
       output: stdout,
+      ...(parsed.vaultKeyFile === undefined ? {} : { vaultKeyFile: parsed.vaultKeyFile }),
+      ...(io.promptPassword === undefined ? {} : { promptPassword: io.promptPassword }),
     };
     const global = globalThis as typeof globalThis & { [CLI_CONTEXT_SYMBOL]?: CliContext };
     global[CLI_CONTEXT_SYMBOL] = context;
     try {
+      if (parsed.secretFiles.length > 0) {
+        const merged: Record<string, string> = {};
+        for (const secretFile of parsed.secretFiles) {
+          const raw = await readFile(resolve(secretFile), "utf8");
+          const vaultPass = await resolveVaultPassword({
+            keyFile: parsed.vaultKeyFile,
+            lang: parsed.lang,
+            promptPassword: io.promptPassword,
+          });
+          const plain = Buffer.from(decryptVault(raw, vaultPass)).toString("utf8");
+          Object.assign(merged, parseSecretsContent(plain, secretFile));
+        }
+        registerSecretsRecord(merged);
+        context.secrets = merged;
+      }
       // The script path is selected at runtime.
       await import(pathToFileURL(resolve(parsed.script)).href);
     } finally {
@@ -292,7 +387,7 @@ export async function runCli(
     }
     return context.reports.some((report) => !report.ok) ? 1 : 0;
   } catch (error) {
-    stderr(formatError(error));
+    stderr(redactSecrets(formatError(error)));
     return 1;
   }
 }

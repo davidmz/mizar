@@ -78,6 +78,7 @@ mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com
 
 ```text
 mizar <script.ts> [hosts...|@file...] [options]
+mizar vault <encrypt|decrypt|view|edit> <file> [-o <out>] [--vault-key <file>]
 mizar types [dir]
 ```
 
@@ -91,12 +92,61 @@ mizar deploy/release.ts @prod.hosts deploy@canary.example.com
 | Option | Description |
 | --- | --- |
 | `-H, --hosts <path>` | File with target hosts, one per line (repeatable; or pass `@path` positionally) |
+| `--secrets <path>` | Encrypted `.env` or `.json` secrets file (repeatable; later files override earlier keys) |
+| `--vault-key <path>` | File containing the vault password |
 | `-i, --identity <path>` | SSH private key file |
 | `--host-key <host=SHA256:...>` | Expected server host key fingerprint (repeatable; matches `host`, `host:port`, or `user@host`) |
 | `--dry` | Dry-run mode (no remote changes; `h.read` still runs, `h.exec`/`h.upload` are skipped) |
 | `--ask-pass` | Prompt for SSH password (hidden input) |
 | `--lang <en\|ru>` | Output language (defaults to `LC_ALL`/`LANG`, fallback `en`) |
 | `-h, --help` | Show help |
+
+### Encrypted Secrets (Vault)
+
+Mizar includes a built-in zero-dependency vault (`AES-256-GCM` + `scrypt`) so you can safely commit encrypted `.env`, `.json`, or any secret files to git:
+
+```bash
+# Encrypt a file (prompts for password with confirmation, or use --vault-key / MIZAR_VAULT_PASSWORD)
+mizar vault encrypt prod.env -o prod.env.vault
+
+# View or edit in $EDITOR (decrypted only in a temporary 0600 file)
+mizar vault view prod.env.vault
+mizar vault edit prod.env.vault
+
+# Run with encrypted secrets injected into run.secret() / run.secrets
+mizar deploy/release.ts @prod.hosts --secrets prod.env.vault
+```
+
+Password resolution order: explicit `opts.password` → `--vault-key <file>` → `MIZAR_VAULT_PASSWORD` env var → interactive prompt (cached once per run).
+
+A `--vault-key` file is a plain UTF-8 text file containing the passphrase (a single trailing `\n` or `\r\n` is stripped; empty files are rejected). Keep it out of git (add it to `.gitignore`):
+
+```bash
+openssl rand -base64 32 > .vault-key
+chmod 600 .vault-key
+```
+
+Inside a scenario you can use both CLI-injected secrets (`run.secret("DB_PASS")`, `run.secrets`) and the `vault` helper directly:
+
+```ts
+import { scenario, vault } from "@davidmz/mizar";
+
+await scenario(async (h, run) => {
+  // Upload an entire encrypted .env file directly
+  await h.ensureFile({
+    path: "/etc/app/.env",
+    content: await vault.read("./prod.env.vault"),
+    mode: "600",
+    sudo: true,
+  });
+
+  // Or read individual keys loaded via --secrets
+  const dbPass = run.secret("DB_PASS");
+  await h.exec(["./migrate.sh"], { env: { DB_PASS: dbPass } });
+});
+```
+
+Loaded secret values (≥ 4 chars) are automatically masked as `***` in `run.log()`, reports, and CLI error output.
 
 ### SSH Authentication & Host Keys
 

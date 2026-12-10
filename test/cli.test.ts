@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { ConfigError } from "../src/errors.ts";
-import { parseCliArgs, parseHostsFile, runCli, runTypesCommand } from "../src/cli.ts";
+import { ConfigError, VaultError } from "../src/errors.ts";
+import { parseCliArgs, parseHostsFile, runCli, runTypesCommand, runVaultCommand } from "../src/cli.ts";
+import { clearVaultState, encryptVault, isVaultContent } from "../src/vault.ts";
 
 test("parseCliArgs handles help and types command", () => {
   assert.deepEqual(parseCliArgs(["--help"], {}), { kind: "help", lang: "en" });
@@ -37,6 +38,7 @@ test("parseCliArgs parses hosts and run options", () => {
     ],
     dryRun: true,
     askPass: true,
+    secretFiles: [],
     lang: "ru",
   });
   assert.equal(parseCliArgs(["script.ts", "user@host"], { LANG: "ru_RU.UTF-8" }).kind, "run");
@@ -174,6 +176,7 @@ test("parseCliArgs loads hosts from -H/--hosts and @file and combines with posit
       ],
       dryRun: false,
       askPass: false,
+      secretFiles: [],
       lang: "en",
     });
   } finally {
@@ -199,6 +202,114 @@ test("parseCliArgs rejects missing, empty, or malformed hosts files", async () =
       (err) => err instanceof ConfigError && err.message.includes("line 2"),
     );
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parseCliArgs parses vault subcommands and --secrets / --vault-key flags", () => {
+  assert.deepEqual(parseCliArgs(["vault", "encrypt", "prod.env", "-o", "prod.env.vault", "--vault-key", "k.txt"], {}), {
+    kind: "vault",
+    action: "encrypt",
+    file: "prod.env",
+    output: "prod.env.vault",
+    vaultKeyFile: "k.txt",
+    lang: "en",
+  });
+  assert.throws(() => parseCliArgs(["vault", "unknown", "a"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["vault", "view"], {}), ConfigError);
+
+  const parsed = parseCliArgs([
+    "deploy.ts",
+    "deploy@web1",
+    "--secrets", "common.env.vault",
+    "--secrets", "prod.json.vault",
+    "--vault-key", "vault.key",
+  ], {});
+  assert.equal(parsed.kind, "run");
+  if (parsed.kind === "run") {
+    assert.deepEqual(parsed.secretFiles, ["common.env.vault", "prod.json.vault"]);
+    assert.equal(parsed.vaultKeyFile, "vault.key");
+  }
+});
+
+test("runVaultCommand encrypts, views, and decrypts files", async () => {
+  clearVaultState();
+  const root = await mkdtemp(join(tmpdir(), "mizar-vault-cli-"));
+  try {
+    const keyFile = join(root, "vault.key");
+    const plainFile = join(root, "app.env");
+    const encFile = join(root, "app.env.vault");
+    const decFile = join(root, "app.env.dec");
+    await writeFile(keyFile, "cli-secret-pass\n", "utf8");
+    await writeFile(plainFile, "SECRET_KEY=top_secret_value\n", "utf8");
+
+    const out: string[] = [];
+    assert.equal(await runVaultCommand(
+      { action: "encrypt", file: plainFile, output: encFile, vaultKeyFile: keyFile, lang: "en" },
+      { stdout: (s) => out.push(s) },
+    ), 0);
+    assert.equal(isVaultContent(await readFile(encFile, "utf8")), true);
+
+    await assert.rejects(
+      runVaultCommand({ action: "encrypt", file: encFile, vaultKeyFile: keyFile, lang: "en" }),
+      VaultError,
+    );
+
+    const viewed: string[] = [];
+    assert.equal(await runVaultCommand(
+      { action: "view", file: encFile, vaultKeyFile: keyFile, lang: "en" },
+      { stdout: (s) => viewed.push(s) },
+    ), 0);
+    assert.deepEqual(viewed, ["SECRET_KEY=top_secret_value"]);
+
+    assert.equal(await runVaultCommand(
+      { action: "decrypt", file: encFile, output: decFile, vaultKeyFile: keyFile, lang: "en" },
+      { stdout: () => {} },
+    ), 0);
+    assert.equal(await readFile(decFile, "utf8"), "SECRET_KEY=top_secret_value\n");
+  } finally {
+    clearVaultState();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("runCli decrypts --secrets files and exposes them to scripts and vault.read()", async () => {
+  clearVaultState();
+  const root = await mkdtemp(join(tmpdir(), "mizar-cli-secrets-"));
+  try {
+    const keyFile = join(root, "vault.key");
+    const commonFile = join(root, "common.env.vault");
+    const prodFile = join(root, "prod.json.vault");
+    const rawFile = join(root, "cert.vault");
+    await writeFile(keyFile, "run-pass\n", "utf8");
+    await writeFile(commonFile, encryptVault("APP_ENV=prod\nDB_PASS=from_common\n", "run-pass"), "utf8");
+    await writeFile(prodFile, encryptVault('{"DB_PASS":"from_prod_override"}', "run-pass"), "utf8");
+    await writeFile(rawFile, encryptVault("CERT-BODY", "run-pass"), "utf8");
+
+    const script = join(root, "check-secrets.ts");
+    await writeFile(script, [
+      'import { vault } from "@davidmz/mizar";',
+      'const ctx = (globalThis as Record<PropertyKey, unknown>)[Symbol.for("mizar.cli")] as { secrets?: Record<string, string> };',
+      'if (ctx.secrets?.APP_ENV !== "prod") throw new Error("missing APP_ENV");',
+      'if (ctx.secrets?.DB_PASS !== "from_prod_override") throw new Error("override failed");',
+      `const cert = await vault.read(${JSON.stringify(rawFile)});`,
+      'if (cert !== "CERT-BODY") throw new Error("vault.read failed");',
+      "",
+    ].join("\n"));
+
+    const code = await runCli([
+      script,
+      "deploy@example.com",
+      "--secrets", commonFile,
+      "--secrets", prodFile,
+      "--vault-key", keyFile,
+    ], {
+      entryUrl: pathToFileURL(join(process.cwd(), "src", "index.ts")).href,
+      stderr: (s) => { throw new Error(s); },
+    });
+    assert.equal(code, 0);
+  } finally {
+    clearVaultState();
     await rm(root, { recursive: true, force: true });
   }
 });

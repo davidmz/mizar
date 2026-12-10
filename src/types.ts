@@ -148,9 +148,16 @@ export type BuiltinPluginMethods = {
 
 export type Host = BaseHost & BuiltinPluginMethods;
 
+export type VaultReadOptions = {
+  password?: string;
+  keyFile?: string;
+};
+
 export type Run = {
   readonly dryRun: boolean;
   readonly inAttempt: boolean;
+  readonly secrets: Readonly<Record<string, string>>;
+  secret(name: string): string;
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
   attempt<T>(body: () => Promise<T>, restore?: () => Promise<unknown>): Promise<T>;
   onUndo(undo: () => Promise<unknown>, cleanup?: () => Promise<unknown>): void;
@@ -188,6 +195,7 @@ export type ScenarioOptions<P extends readonly Plugin[] = []> = {
   failFast?: boolean;
   plugins?: P;
   lang?: Language;
+  secrets?: Record<string, string>;
 };
 
 export type StepReport = {
@@ -228,6 +236,10 @@ export type CliContext = {
   lang: Language;
   reports: Report[];
   output?: (text: string) => void;
+  secrets?: Record<string, string>;
+  vaultKeyFile?: string;
+  vaultPassword?: string;
+  promptPassword?: (prompt: string) => Promise<string>;
 };
 
 export const CLI_CONTEXT_SYMBOL = Symbol.for("mizar.cli");

@@ -3,6 +3,7 @@ export { plugin } from "./plugin.ts";
 export { unchanged, planned, changed } from "./types.ts";
 export { formatReport } from "./report.ts";
 export { detectLanguage } from "./i18n.ts";
+export { vault } from "./vault.ts";
 export {
   MizarError,
   CommandError,
@@ -12,6 +13,7 @@ export {
   NestedAttemptError,
   HostTimeoutError,
   ConfigError,
+  VaultError,
 } from "./errors.ts";
 export type {
   Language,
@@ -33,6 +35,7 @@ export type {
   EnsureServiceOptions,
   EnsureUserOptions,
   EnsureAuthorizedKeyOptions,
+  VaultReadOptions,
   HostConfig,
   HostSpec,
   BaseHost,
