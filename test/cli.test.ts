@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { ConfigError } from "../src/errors.ts";
-import { parseCliArgs, runCli, runTypesCommand } from "../src/cli.ts";
+import { parseCliArgs, parseHostsFile, runCli, runTypesCommand } from "../src/cli.ts";
 
 test("parseCliArgs handles help and types command", () => {
   assert.deepEqual(parseCliArgs(["--help"], {}), { kind: "help", lang: "en" });
@@ -135,6 +135,69 @@ test("runCli prompts for password when --ask-pass is passed", async () => {
     });
     assert.equal(code, 0);
     assert.equal(seenPrompt, "Пароль SSH: ");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parseHostsFile ignores blank lines, comments, BOM, and trims whitespace", () => {
+  const content = "\uFEFF  # production servers\r\n\r\n  deploy@web1  \n# staging\ndeploy@web2:2222 # canary\n   \n";
+  assert.deepEqual(parseHostsFile(content), [
+    { spec: "deploy@web1", line: 3 },
+    { spec: "deploy@web2:2222", line: 5 },
+  ]);
+});
+
+test("parseCliArgs loads hosts from -H/--hosts and @file and combines with positional hosts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mizar-hosts-"));
+  try {
+    const fileA = join(root, "a.hosts");
+    const fileB = join(root, "b.hosts");
+    await writeFile(fileA, "# group A\nalice@web1\nalice@web2:2222 # custom port\n");
+    await writeFile(fileB, "\n  bob@db1  \n");
+    const parsed = parseCliArgs([
+      "deploy.ts",
+      "-H", fileA,
+      `@${fileB}`,
+      "carol@extra",
+      "-i", "./id_ed25519",
+      "--host-key", "web2:2222=SHA256:web2key",
+    ], {});
+    assert.deepEqual(parsed, {
+      kind: "run",
+      script: "deploy.ts",
+      hosts: [
+        { user: "alice", host: "web1", privateKey: "./id_ed25519" },
+        { user: "alice", host: "web2", port: 2222, privateKey: "./id_ed25519", hostKey: "SHA256:web2key" },
+        { user: "bob", host: "db1", privateKey: "./id_ed25519" },
+        { user: "carol", host: "extra", privateKey: "./id_ed25519" },
+      ],
+      dryRun: false,
+      askPass: false,
+      lang: "en",
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parseCliArgs rejects missing, empty, or malformed hosts files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mizar-hosts-err-"));
+  try {
+    const missing = join(root, "missing.hosts");
+    const emptyFile = join(root, "empty.hosts");
+    const badFile = join(root, "bad.hosts");
+    await writeFile(emptyFile, "# only comments\n\n");
+    await writeFile(badFile, "deploy@ok\nnot-a-host\n");
+
+    assert.throws(() => parseCliArgs(["deploy.ts", "-H", missing], {}), ConfigError);
+    assert.throws(() => parseCliArgs(["deploy.ts", `@${missing}`], {}), ConfigError);
+    assert.throws(() => parseCliArgs(["deploy.ts", "@"], {}), ConfigError);
+    assert.throws(() => parseCliArgs(["deploy.ts", "-H", emptyFile], {}), ConfigError);
+    assert.throws(
+      () => parseCliArgs(["deploy.ts", `@${badFile}`], {}),
+      (err) => err instanceof ConfigError && err.message.includes("line 2"),
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -77,14 +77,20 @@ mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com
 ## CLI
 
 ```text
-mizar <script.ts> <hosts...> [options]
+mizar <script.ts> [hosts...|@file...] [options]
 mizar types [dir]
 ```
 
-Host format: `user@host` or `user@host:port`.
+Host format: `user@host` or `user@host:port`. You can also load hosts from plain text files (one host per line; blank lines and `#` comments are ignored) using `-H` / `--hosts <file>` or positional `@<file>`, and combine them with inline hosts:
+
+```bash
+mizar deploy/release.ts -H prod.hosts --dry
+mizar deploy/release.ts @prod.hosts deploy@canary.example.com
+```
 
 | Option | Description |
 | --- | --- |
+| `-H, --hosts <path>` | File with target hosts, one per line (repeatable; or pass `@path` positionally) |
 | `-i, --identity <path>` | SSH private key file |
 | `--host-key <host=SHA256:...>` | Expected server host key fingerprint (repeatable; matches `host`, `host:port`, or `user@host`) |
 | `--dry` | Dry-run mode (no remote changes; `h.read` still runs, `h.exec`/`h.upload` are skipped) |

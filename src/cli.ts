@@ -1,5 +1,5 @@
 import { copyFile, mkdir } from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,6 +21,46 @@ export type ParsedCli =
   | { kind: "help"; lang: Language }
   | { kind: "types"; dir: string; lang: Language }
   | { kind: "run"; script: string; hosts: HostConfig[]; dryRun: boolean; askPass: boolean; lang: Language };
+export function parseHostsFile(content: string): Array<{ spec: string; line: number }> {
+  const entries: Array<{ spec: string; line: number }> = [];
+  const lines = content.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i] ?? "";
+    const commentIndex = raw.indexOf("#");
+    const cleaned = (commentIndex === -1 ? raw : raw.slice(0, commentIndex)).trim();
+    if (cleaned.length > 0) {
+      entries.push({ spec: cleaned, line: i + 1 });
+    }
+  }
+  return entries;
+}
+
+function loadHostsFromFile(filePath: string, lang: Language): HostConfig[] {
+  const trimmed = filePath.trim();
+  if (trimmed.length === 0) {
+    throw new ConfigError(t(lang, "cli.hostsFileReadError", { path: filePath, error: "empty path" }));
+  }
+  let content: string;
+  try {
+    content = readFileSync(resolve(trimmed), "utf8");
+  } catch (error) {
+    throw new ConfigError(t(lang, "cli.hostsFileReadError", { path: filePath, error: formatError(error) }));
+  }
+  const configs: HostConfig[] = [];
+  for (const { spec, line } of parseHostsFile(content)) {
+    try {
+      configs.push(parseHostSpec(spec));
+    } catch (error) {
+      throw new ConfigError(t(lang, "cli.invalidHostInFile", {
+        path: filePath,
+        line,
+        error: formatError(error),
+      }));
+    }
+  }
+  return configs;
+}
+
 export function parseCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env,
@@ -30,6 +70,7 @@ export function parseCliArgs(
     allowPositionals: true,
     options: {
       help: { type: "boolean", short: "h" },
+      hosts: { type: "string", short: "H", multiple: true },
       identity: { type: "string", short: "i" },
       "host-key": { type: "string", multiple: true },
       dry: { type: "boolean", default: false },
@@ -48,8 +89,19 @@ export function parseCliArgs(
   }
   const script = positionals[0];
   if (script === undefined) throw new ConfigError(t(lang, "cli.missingScript"));
-  const hostSpecs = positionals.slice(1);
-  if (hostSpecs.length === 0) throw new ConfigError(t(lang, "cli.missingHosts"));
+
+  const rawHosts: HostConfig[] = [];
+  for (const filePath of values.hosts ?? []) {
+    rawHosts.push(...loadHostsFromFile(filePath, lang));
+  }
+  for (const arg of positionals.slice(1)) {
+    if (arg.startsWith("@")) {
+      rawHosts.push(...loadHostsFromFile(arg.slice(1), lang));
+    } else {
+      rawHosts.push(parseHostSpec(arg));
+    }
+  }
+  if (rawHosts.length === 0) throw new ConfigError(t(lang, "cli.missingHosts"));
 
   const hostKeys = new Map<string, string>();
   for (const value of values["host-key"] ?? []) {
@@ -59,8 +111,7 @@ export function parseCliArgs(
     }
     hostKeys.set(value.slice(0, separator), value.slice(separator + 1));
   }
-  const hosts = hostSpecs.map((spec) => {
-    const cfg = parseHostSpec(spec);
+  const hosts = rawHosts.map((cfg) => {
     const hostKey = hostKeys.get(cfg.host)
       ?? (cfg.port === undefined ? undefined : hostKeys.get(`${cfg.host}:${cfg.port}`))
       ?? hostKeys.get(`${cfg.user}@${cfg.host}`);
