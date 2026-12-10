@@ -1,9 +1,27 @@
 {
   "name": "@davidmz/mizar",
   "version": "0.1.0",
-  "description": "TypeScript SSH automation library for Debian/Ubuntu servers",
+  "description": "TypeScript SSH automation library and CLI for Debian/Ubuntu servers",
   "license": "MIT",
   "author": "David Mzareulyan",
+  "homepage": "https://github.com/davidmz/mizar#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidmz/mizar.git"
+  },
+  "bugs": {
+    "url": "https://github.com/davidmz/mizar/issues"
+  },
+  "keywords": [
+    "ssh",
+    "automation",
+    "deployment",
+    "devops",
+    "debian",
+    "ubuntu",
+    "typescript",
+    "cli"
+  ],
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
