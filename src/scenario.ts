@@ -8,9 +8,10 @@ import { factsPlugin } from "./plugins/facts.ts";
 import { filesPlugin } from "./plugins/files.ts";
 import { systemdPlugin } from "./plugins/systemd.ts";
 import { usersPlugin } from "./plugins/users.ts";
+import { promptHidden } from "./prompt.ts";
 import { formatReport, formatStepLine } from "./report.ts";
 import { aggregateStatus, createRun } from "./run.ts";
-import { formatHostLabel, parseHostSpec } from "./ssh/auth.ts";
+import { createPassphraseResolver, formatHostLabel, parseHostSpec } from "./ssh/auth.ts";
 import { connectSsh, type SshClient } from "./ssh/client.ts";
 import { registerSecretsRecord } from "./vault.ts";
 import type { CliContext, Host, HostConfig, MergePlugins, Plugin, Report, Run, ScenarioOptions } from "./types.ts";
@@ -23,7 +24,7 @@ export function getCliContext(): CliContext | undefined {
 export async function runScenario<P extends readonly Plugin[] = []>(
   fn: (h: Host & MergePlugins<P>, run: Run) => Promise<void>,
   opts?: ScenarioOptions<P>,
-  internal?: { connect?: (cfg: HostConfig) => Promise<SshClient> },
+  internal?: { connect?: (cfg: HostConfig) => Promise<SshClient>; promptPassword?: (prompt: string) => Promise<string> },
 ): Promise<Report> {
   const cli = getCliContext();
   const hosts = opts?.hosts ? opts.hosts.map(parseHostSpec) : (cli?.hosts ?? []);
@@ -53,7 +54,10 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   let nextHost = 0;
   let stopLaunching = false;
   let fatalPluginError: PluginConflictError | undefined;
-  const connect = internal?.connect ?? connectSsh;
+  const promptPassword = internal?.promptPassword ?? cli?.promptPassword ?? (process.stdin.isTTY ? promptHidden : undefined);
+  const passphraseCache = cli ? (cli.keyPassphrases ??= new Map<string, string>()) : new Map<string, string>();
+  const resolvePassphrase = promptPassword ? createPassphraseResolver({ promptPassword, lang, cache: passphraseCache }) : undefined;
+  const connect = internal?.connect ?? ((cfg: HostConfig) => connectSsh(cfg, resolvePassphrase ? { resolvePassphrase } : undefined));
 
   async function executeHost(hostConfig: HostConfig, index: number): Promise<void> {
     const hostLabel = formatHostLabel(hostConfig);

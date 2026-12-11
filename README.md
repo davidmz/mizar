@@ -168,7 +168,7 @@ Loaded secret values (≥ 4 chars) are automatically masked as `***` in `run.log
 
 ### SSH Authentication & Host Keys
 
-1. **Authentication order:** explicit `-i` / `privateKey` → `password` (`--ask-pass`) → SSH agent (`SSH_AUTH_SOCK`, or `\\.\pipe\openssh-ssh-agent` on Windows) → `~/.ssh/id_ed25519` → `~/.ssh/id_rsa`.
+1. **Authentication order:** explicit `-i` / `privateKey` → `password` (`--ask-pass`) → SSH agent (`SSH_AUTH_SOCK`, or `\\.\pipe\openssh-ssh-agent` on Windows) → `~/.ssh/id_ed25519` → `~/.ssh/id_rsa`. On Windows, the named pipe is used when the agent is running; otherwise the key files are tried. Encrypted private keys without a `passphrase` prompt once per unique key in interactive terminals.
 2. **Host key verification:** explicit `--host-key` / `HostConfig.hostKey` takes priority; otherwise `~/.ssh/known_hosts` is checked (supporting `[host]:port`, comma-separated patterns, and `|1|...` hashed entries). Unknown or mismatched keys fail with `HostKeyError`.
 
 ## API Overview

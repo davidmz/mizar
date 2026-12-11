@@ -298,7 +298,12 @@ export async function runExecCommand(
       lang,
       progress: false,
     },
-    io.connect ? { connect: io.connect } : undefined,
+    io.connect || io.promptPassword
+      ? {
+        ...(io.connect ? { connect: io.connect } : {}),
+        ...(io.promptPassword ? { promptPassword: io.promptPassword } : {}),
+      }
+      : undefined,
   );
   for (const hostReport of report.hosts) {
     if (!printedHosts.has(hostReport.host) && hostReport.error !== undefined) {

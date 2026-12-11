@@ -3,7 +3,13 @@ import { performance } from "node:perf_hooks";
 import { Client, type ClientChannel, type SFTPWrapper } from "ssh2";
 import { CommandError } from "../errors.ts";
 import type { HostConfig, ReadResult } from "../types.ts";
-import { resolveAuthOptions } from "./auth.ts";
+import {
+  formatHostLabel,
+  isEncryptedPrivateKey,
+  isWindowsAgentAvailable,
+  resolveAuthOptions,
+  type PassphrasePromptInfo,
+} from "./auth.ts";
 import { verifyHostKey } from "./known-hosts.ts";
 
 export type SshExecOptions = {
@@ -17,16 +23,43 @@ export type SshClient = {
   close(): Promise<void>;
 };
 
-export function connectSsh(
+export async function connectSsh(
   config: HostConfig,
-  opts: { knownHostsPath?: string; connectTimeout?: number } = {},
+  opts: {
+    knownHostsPath?: string;
+    connectTimeout?: number;
+    resolvePassphrase?: (info: PassphrasePromptInfo) => Promise<string | undefined>;
+    checkWinAgent?: () => Promise<boolean>;
+  } = {},
 ): Promise<SshClient> {
+  const needsWinAgentCheck = config.privateKey === undefined
+    && config.password === undefined
+    && !process.env.SSH_AUTH_SOCK
+    && process.platform === "win32";
+  const winAgentAvailable = needsWinAgentCheck
+    ? await (opts.checkWinAgent ?? isWindowsAgentAvailable)()
+    : undefined;
+  const { privateKey, keyPath, ...restAuth } = resolveAuthOptions(config, {
+    ...(winAgentAvailable === undefined ? {} : { winAgentAvailable }),
+  });
+  if (
+    privateKey !== undefined
+    && restAuth.passphrase === undefined
+    && opts.resolvePassphrase !== undefined
+    && isEncryptedPrivateKey(privateKey)
+  ) {
+    const passphrase = await opts.resolvePassphrase({
+      key: privateKey,
+      ...(keyPath === undefined ? {} : { keyPath }),
+      host: formatHostLabel(config),
+    });
+    if (passphrase !== undefined) restAuth.passphrase = passphrase;
+  }
   return new Promise((resolve, reject) => {
     const client = new Client();
     let hostKeyError: unknown;
     let settled = false;
     let sftp: SFTPWrapper | undefined;
-    const { privateKey, ...restAuth } = resolveAuthOptions(config);
     const connectConfig = {
       host: config.host,
       port: config.port ?? 22,

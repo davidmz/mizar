@@ -272,6 +272,7 @@ export type CliContext = {
   vaultKeyFile?: string;
   vaultPassword?: string;
   promptPassword?: (prompt: string) => Promise<string>;
+  keyPassphrases?: Map<string, string>;
 };
 
 export const CLI_CONTEXT_SYMBOL = Symbol.for("mizar.cli");
