@@ -79,7 +79,7 @@ mizar deploy/release.ts deploy@app1.example.com deploy@app2.example.com
 ```text
 mizar <script.ts> [hosts...|@file...] [options] [-- <script-args...>]
 mizar exec [hosts...|@file...] [options] -- <command...>
-mizar vault <encrypt|decrypt|view|edit> <file> [-o <out>] [--vault-key <file>]
+mizar vault <encrypt|decrypt|view|edit> <file> [out | -o <out>] [--vault-key <file>]
 mizar types [dir]
 ```
 
@@ -125,7 +125,7 @@ Mizar includes a built-in zero-dependency vault (`AES-256-GCM` + `scrypt`) so yo
 
 ```bash
 # Encrypt a file (prompts for password with confirmation, or use --vault-key / MIZAR_VAULT_PASSWORD)
-mizar vault encrypt prod.env -o prod.env.vault
+mizar vault encrypt prod.env prod.env.vault   # or: mizar vault encrypt prod.env -o prod.env.vault
 
 # View or edit in $EDITOR (decrypted only in a temporary 0600 file)
 mizar vault view prod.env.vault

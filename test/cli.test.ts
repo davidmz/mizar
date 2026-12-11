@@ -219,6 +219,26 @@ test("parseCliArgs parses vault subcommands and --secrets / --vault-key flags", 
     vaultKeyFile: "k.txt",
     lang: "en",
   });
+  assert.deepEqual(parseCliArgs(["vault", "encrypt", "prod.env", "prod.env.vault"], {}), {
+    kind: "vault",
+    action: "encrypt",
+    file: "prod.env",
+    output: "prod.env.vault",
+    lang: "en",
+  });
+  assert.deepEqual(parseCliArgs(["vault", "decrypt", "prod.env.vault", "prod.env"], {}), {
+    kind: "vault",
+    action: "decrypt",
+    file: "prod.env.vault",
+    output: "prod.env",
+    lang: "en",
+  });
+  assert.throws(() => parseCliArgs(["vault", "encrypt", "a", "b", "-o", "c"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["vault", "encrypt", "a", "b", "c"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["vault", "view", "a", "b"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["vault", "view", "a", "-o", "b"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["vault", "edit", "a", "b"], {}), ConfigError);
+  assert.throws(() => parseCliArgs(["vault", "edit", "a", "-o", "b"], {}), ConfigError);
   assert.throws(() => parseCliArgs(["vault", "unknown", "a"], {}), ConfigError);
   assert.throws(() => parseCliArgs(["vault", "view"], {}), ConfigError);
 
@@ -253,6 +273,7 @@ test("runVaultCommand encrypts, views, and decrypts files", async () => {
       { stdout: (s) => out.push(s) },
     ), 0);
     assert.equal(isVaultContent(await readFile(encFile, "utf8")), true);
+    assert.equal(await readFile(plainFile, "utf8"), "SECRET_KEY=top_secret_value\n");
 
     await assert.rejects(
       runVaultCommand({ action: "encrypt", file: encFile, vaultKeyFile: keyFile, lang: "en" }),

@@ -161,11 +161,24 @@ export function parseCliArgs(
     if (file === undefined) {
       throw new ConfigError(t(lang, "cli.vaultMissingFile"));
     }
+    const supportsOutput = action === "encrypt" || action === "decrypt";
+    const extraPositionals = positionals.slice(supportsOutput ? 4 : 3);
+    if (extraPositionals.length > 0) {
+      throw new ConfigError(t(lang, "cli.vaultUnexpectedArgs", { args: extraPositionals.join(" ") }));
+    }
+    const positionalOutput = supportsOutput ? positionals[3] : undefined;
+    if (!supportsOutput && values.output !== undefined) {
+      throw new ConfigError(t(lang, "cli.vaultOutputUnsupported", { action }));
+    }
+    if (positionalOutput !== undefined && values.output !== undefined) {
+      throw new ConfigError(t(lang, "cli.vaultDuplicateOutput"));
+    }
+    const output = values.output ?? positionalOutput;
     return {
       kind: "vault",
       action,
       file,
-      ...(values.output === undefined ? {} : { output: values.output }),
+      ...(output === undefined ? {} : { output }),
       ...(values["vault-key"] === undefined ? {} : { vaultKeyFile: values["vault-key"] }),
       lang,
     };
