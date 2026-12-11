@@ -110,25 +110,29 @@ export class RunController {
     } catch (bodyError) {
       if (!this.opts.dryRun) {
         const rollbackErrors: unknown[] = [];
+        const rollbacks: RollbackReport[] = [];
         let allSucceeded = true;
         for (const entry of attempt.undos.reverse()) {
           try {
             await entry.undo();
-            this.report.rollbacks.push({ step: entry.step, ok: true });
+            rollbacks.push({ step: entry.step, ok: true });
           } catch (error) {
             allSucceeded = false;
             rollbackErrors.push(error);
-            this.report.rollbacks.push({ step: entry.step, ok: false, error });
+            rollbacks.push({ step: entry.step, ok: false, error });
           }
         }
         if (attempt.undos.length > 0 && allSucceeded && restore) {
           try {
             await restore();
+            rollbacks.push({ step: "restore", ok: true });
           } catch (error) {
             rollbackErrors.push(error);
-            this.report.rollbacks.push({ step: "restore", ok: false, error });
+            rollbacks.push({ step: "restore", ok: false, error });
           }
         }
+        // Publish the outcome after restore so a host timeout cannot report a partial rollback as successful.
+        this.report.rollbacks.push(...rollbacks);
         if (rollbackErrors.length) throw new RollbackError(bodyError, rollbackErrors);
       }
       throw bodyError;

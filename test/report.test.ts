@@ -67,7 +67,7 @@ test("formatReport renders localized English dry-run details", () => {
     "Host alpha: planned (1.00s)",
     "  - [planned] configure: Configuration planned (200ms)",
     "    - [changed] write file (42ms)",
-    "Rollbacks:",
+    "Rollback failed:",
     "  - rolled back write file",
     "  - rollback failed for restart: connection lost",
     "Warnings:",
@@ -84,10 +84,29 @@ test("formatReport renders Russian apply details", () => {
   const output = formatReport(applyReport, "ru");
   assert.match(output, /^Отчёт Mizar \(применение, 1\.23s\)/);
   assert.match(output, /Хост alpha: запланировано \(1\.00s\)/);
-  assert.match(output, /Откаты:\n  - откачен шаг write file/);
+  assert.match(output, /Ошибка отката:\n  - откачен шаг write file/);
   assert.match(output, /ошибка отката шага restart: connection lost/);
   assert.match(output, /Предупреждения:\n  - Service was already stopped/);
   assert.match(output, /Итого: 1\/2 хостов успешно \(1\.23s\)$/);
+});
+
+test("formatReport labels successful rollbacks and omits the section when empty", () => {
+  const failedHost = report.hosts[1];
+  assert.ok(failedHost);
+  const successfulReport: Report = {
+    ...report,
+    hosts: [{ ...failedHost, rollbacks: [{ step: "restore", ok: true }] }],
+  };
+  const output = formatReport(successfulReport, "en");
+  assert.match(output, /Rollback succeeded:\n  - rolled back restore/);
+  assert.match(output, /Host beta: failed/);
+  assert.match(output, /Summary: 0\/1 hosts ok/);
+
+  const noRollbackReport: Report = {
+    ...report,
+    hosts: [{ ...failedHost, rollbacks: [] }],
+  };
+  assert.doesNotMatch(formatReport(noRollbackReport, "en"), /Rollback (?:succeeded|failed):/);
 });
 
 test("formatError includes rollback causes and stringifies other values", () => {

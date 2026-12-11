@@ -45,7 +45,9 @@ function formatHost(host: HostReport, lang: Language): string[] {
   for (const step of host.steps) lines.push(...formatStep(step, lang, 1));
 
   if (host.rollbacks.length > 0) {
-    lines.push(t(lang, "report.rollbacks"));
+    lines.push(t(lang, host.rollbacks.every((rollback) => rollback.ok)
+      ? "report.rollbackSucceeded"
+      : "report.rollbackFailedTitle"));
     for (const rollback of host.rollbacks) {
       const message = rollback.ok
         ? t(lang, "report.rollbackOk", { step: rollback.step })

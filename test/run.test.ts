@@ -49,9 +49,12 @@ test("failed attempt runs undo LIFO, restores, and rethrows original error", asy
     await run.step("one", async () => { run.onUndo(async () => { order.push("one"); }); });
     await run.step("two", async () => { run.onUndo(async () => { order.push("two"); }); });
     throw original;
-  }, async () => { order.push("restore"); }), (error) => error === original);
+  }, async () => {
+    assert.deepEqual(getReport().rollbacks, []);
+    order.push("restore");
+  }), (error) => error === original);
   assert.deepEqual(order, ["two", "one", "restore"]);
-  assert.deepEqual(getReport().rollbacks.map(({ step, ok }) => [step, ok]), [["two", true], ["one", true]]);
+  assert.deepEqual(getReport().rollbacks.map(({ step, ok }) => [step, ok]), [["two", true], ["one", true], ["restore", true]]);
 });
 
 test("undo failures do not stop rollback and produce RollbackError", async () => {

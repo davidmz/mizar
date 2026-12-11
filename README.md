@@ -239,6 +239,8 @@ await scenario(async (h, run) => {
 - `run.onUndo(undo, cleanup?)` — registers an undo action and optional cleanup inside the active `attempt` (no-op outside `attempt` or in dry-run).
 - `run.log(message)` — records a log message (automatically redacts loaded secrets).
 
+The final host report shows whether rollback succeeded, including the result of `restore` when it runs. A failed deployment still returns a nonzero CLI exit code after a successful rollback.
+
 ### Built-in Plugins
 
 All built-in methods are attached to `h` automatically:
