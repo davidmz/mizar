@@ -1,6 +1,6 @@
 {
   "name": "@davidmz/mizar",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "TypeScript SSH automation library and CLI for Debian/Ubuntu servers",
   "license": "MIT",
   "author": "David Mzareulyan",
@@ -27,7 +27,7 @@
     "node": ">=24.0.0"
   },
   "bin": {
-    "mizar": "./dist/cli.js"
+    "mizar": "dist/cli.js"
   },
   "exports": {
     ".": {
