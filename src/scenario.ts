@@ -6,8 +6,9 @@ import { attachPlugins } from "./plugin.ts";
 import { aptPlugin } from "./plugins/apt.ts";
 import { factsPlugin } from "./plugins/facts.ts";
 import { filesPlugin } from "./plugins/files.ts";
+import { createHttpPlugin } from "./plugins/http.ts";
 import { createSystemPlugin } from "./plugins/system.ts";
-import { systemdPlugin } from "./plugins/systemd.ts";
+import { createSystemdPlugin } from "./plugins/systemd.ts";
 import { usersPlugin } from "./plugins/users.ts";
 import { promptHidden } from "./prompt.ts";
 import { formatReport, formatStepLine } from "./report.ts";
@@ -60,7 +61,7 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   const resolvePassphrase = promptPassword ? createPassphraseResolver({ promptPassword, lang, cache: passphraseCache }) : undefined;
   const connect = internal?.connect ?? ((cfg: HostConfig, connectTimeout?: number) =>
     connectSsh(cfg, { resolvePassphrase, connectTimeout }));
-  const builtins = [factsPlugin, filesPlugin, aptPlugin, systemdPlugin, createSystemPlugin(lang), usersPlugin];
+  const builtins = [factsPlugin, filesPlugin, aptPlugin, createSystemdPlugin(lang), createSystemPlugin(lang), createHttpPlugin(lang), usersPlugin];
 
   async function executeHost(hostConfig: HostConfig, index: number): Promise<void> {
     const hostLabel = formatHostLabel(hostConfig);

@@ -62,7 +62,7 @@ before(async () => {
   await mkdir(context);
   const dockerfile = [
     "FROM debian:bookworm-slim",
-    "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server sudo ca-certificates && rm -rf /var/lib/apt/lists/*",
+    "RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server sudo ca-certificates curl busybox && rm -rf /var/lib/apt/lists/*",
     "RUN useradd --create-home --shell /bin/bash deploy && echo 'deploy ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/deploy && chmod 0440 /etc/sudoers.d/deploy && install -d -m 0755 /run/sshd && ssh-keygen -A",
     "RUN printf '%s\\n' 'PubkeyAuthentication yes' 'PasswordAuthentication no' 'PermitRootLogin no' 'UsePAM no' >> /etc/ssh/sshd_config",
     "EXPOSE 22",
@@ -274,6 +274,17 @@ test("Docker SSH integration", async (t) => {
     assert.equal(rollbackContent, "committed\n");
   });
 
+  await t.test("checks HTTP readiness on the SSH host loopback interface", async () => {
+    const report = await runOnHost(async (host) => {
+      await host.ensureFile({ path: "/home/deploy/health/healthz", content: "ready\n" });
+      await host.exec(["busybox", "httpd", "-p", "127.0.0.1:8080", "-h", "/home/deploy/health"]);
+      const result = await host.waitForHttp({ url: "http://127.0.0.1:8080/healthz", timeout: 5_000 });
+      assert.equal(result.status, "unchanged");
+    }, fingerprint);
+    assert.equal(report.hosts[0]?.error, undefined);
+    assert.equal(report.ok, true);
+  });
+
   await t.test("runs the built CLI and checks standalone declarations", async () => {
     const isolated = await mkdtemp(join(tmpdir(), "mizar-release-"));
     try {
@@ -294,6 +305,13 @@ test("Docker SSH integration", async (t) => {
         "  void run;",
         "};",
         "await scenario(releaseCheck);",
+        'await scenario(async (h) => {',
+        '  const result = await h.updateService("preview-packs", {',
+        '    prepare: () => h.ensureFile({ path: "/home/deploy/preview-packs.service", content: "unit\\n" }),',
+        '    ready: () => { throw new Error("Dry run called ready"); },',
+        '  });',
+        '  if (result.status !== "planned") throw new Error("Expected a planned service update");',
+        '}, { dryRun: true });',
         "",
       ].join("\n"));
       const typecheck = command("npx", [
@@ -308,6 +326,7 @@ test("Docker SSH integration", async (t) => {
       ]);
       assert.equal(cliRun.status, 0, cliRun.stdout + cliRun.stderr);
       assert.match(cliRun.stdout, /изменено|Итого|хостов успешно/);
+      assert.match(cliRun.stdout, /preview-packs\.service/);
     } finally {
       await rm(isolated, { recursive: true, force: true });
     }

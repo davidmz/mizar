@@ -122,6 +122,13 @@ export type EnsureServiceOptions = {
   sudo?: boolean;
 };
 
+export type UpdateServiceOptions = {
+  prepare: () => Promise<unknown>;
+  ready?: () => Promise<unknown>;
+  enabled?: boolean;
+  sudo?: boolean;
+};
+
 export type EnsureUserOptions = {
   name: string;
   groups?: readonly string[];
@@ -146,6 +153,12 @@ export type RebootOptions = {
   timeout?: number;
   interval?: number;
   delay?: number;
+};
+
+export type WaitForHttpOptions = {
+  url: string;
+  status?: number;
+  timeout?: number;
 };
 
 export type HostConfig = {
@@ -173,6 +186,7 @@ export type BaseHost = {
 export type BuiltinPluginMethods = {
   os(): Promise<OsInfo>;
   reboot(opts?: RebootOptions): Promise<EnsureResult>;
+  waitForHttp(opts: WaitForHttpOptions): Promise<EnsureResult>;
   ensureFile(opts: EnsureFileOptions): Promise<EnsureResult>;
   ensureLine(opts: EnsureLineOptions): Promise<EnsureResult>;
   ensureDir(opts: EnsureDirOptions): Promise<EnsureResult>;
@@ -182,6 +196,7 @@ export type BuiltinPluginMethods = {
   ensureAptRepo(opts: EnsureAptRepoOptions): Promise<EnsureResult>;
   ensurePackages(names: readonly string[], opts?: EnsurePackagesOptions): Promise<EnsureResult>;
   ensureService(name: string, opts: EnsureServiceOptions): Promise<EnsureResult>;
+  updateService(name: string, opts: UpdateServiceOptions): Promise<EnsureResult>;
   ensureUser(opts: EnsureUserOptions): Promise<EnsureResult>;
   ensureAuthorizedKey(opts: EnsureAuthorizedKeyOptions): Promise<EnsureResult>;
 };

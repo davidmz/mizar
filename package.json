@@ -1,6 +1,6 @@
 {
   "name": "@davidmz/mizar",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "TypeScript SSH automation library and CLI for Debian/Ubuntu servers",
   "license": "MIT",
   "author": "David Mzareulyan",

@@ -246,6 +246,7 @@ All built-in methods are attached to `h` automatically:
 | Method | Description | Reversible in `attempt` |
 | --- | --- | --- |
 | `h.os()` | Reads and caches `/etc/os-release` (`{ id, codename, version }`) | — |
+| `h.waitForHttp({ url, status?, timeout? })` | Waits for an HTTP endpoint to return the expected status from the target host | — |
 | `h.ensureFile({ path, src \| content, owner?, group?, mode?, ifMissing?, sudo? })` | Idempotent file upload via `stat` + `sha256sum` | Yes |
 | `h.ensureLine({ path, line, sudo? })` | Ensures a single line exists in a file (preserves metadata; rejects `\r`/`\n`) | Yes |
 | `h.ensureDir({ path, owner?, group?, mode?, sudo? })` | Ensures directory exists with given owner/group/mode | No |
@@ -255,8 +256,34 @@ All built-in methods are attached to `h` automatically:
 | `h.ensureAptRepo({ name, key, source, sudo? })` | Installs APT keyring and `.list` entry under `/etc/apt/` | No |
 | `h.ensurePackages(names, { sudo? })` | Installs missing APT packages (runs `apt-get update` at most once per host) | No |
 | `h.ensureService(name, { running?, enabled?, sudo? })` | Manages systemd service state (`start`/`stop`/`enable`/`disable`) | No |
+| `h.updateService(name, { prepare, ready?, enabled?, sudo? })` | Deploys a service, waits for readiness, and restores the previous release on failure | Owns an `attempt` |
 | `h.ensureUser({ name, groups?, shell?, sudo? })` | Creates or updates a system user (`useradd` / `usermod --append`) | No |
 | `h.ensureAuthorizedKey({ user, key, sudo? })` | Ensures an SSH public key is present in `~/.ssh/authorized_keys` | No |
+
+### Deploy a systemd service
+
+```ts
+await run.sudo(() => h.updateService("preview-packs", {
+  prepare: async () => {
+    await h.ensureFile({ path: "/etc/systemd/system/preview-packs.service", src: "./preview-packs.service" });
+    await h.ensureSymlink({ path: "/opt/preview-packs/current", target: "/opt/preview-packs/releases/v2" });
+  },
+  ready: () => h.waitForHttp({ url: "http://127.0.0.1:8080/healthz" }),
+  enabled: true,
+}));
+```
+
+`updateService` opens its own `run.attempt()`. Use reversible file operations in `prepare`. Mizar reloads systemd and restarts the service, then calls `ready` if supplied. Throw from `ready` to fail the deployment. Mizar changes autostart only after readiness succeeds. On failure it stops a newly started service before removing its unit, or reloads and restarts the previous release after restoring its files. The `sudo` option applies to systemd commands. Use `run.sudo()` to set the default for the callbacks too. In dry-run Mizar evaluates `prepare` and reports the planned update, while the readiness callback runs only during apply.
+
+With `enabled` set, an installed unit must have a persistent `enabled` or `disabled` state so Mizar can restore its boot setting. Omit `enabled` to preserve the existing boot setting.
+
+### Wait for HTTP readiness
+
+```ts
+await h.waitForHttp({ url: "http://127.0.0.1:8080/healthz", status: 200, timeout: 30_000 });
+```
+
+Install `curl` on the target host before using this check. Mizar makes direct GET requests from that host and checks the response status. The defaults are HTTP `200` and a total timeout of `30_000` ms. Unexpected statuses and temporary network failures are retried. A timeout reports the last observed status or network error. Dry-run lists the check as planned.
 
 ### Custom Plugins
 
