@@ -38,6 +38,9 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsdown && node scripts/build-mizar-dts.ts",
     "typecheck": "tsc --noEmit",
