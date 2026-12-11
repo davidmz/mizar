@@ -16,12 +16,18 @@ const REBOOT_REQUIRED = "/var/run/reboot-required";
 const messages = {
   en: {
     noReboot: "reboot not required",
+    required: "reboot required",
     planned: "reboot",
+    rebooting: "rebooting",
+    waiting: "waiting for the system to reboot",
     changed: "rebooted",
   },
   ru: {
     noReboot: "перезагрузка не требуется",
+    required: "требуется перезагрузка",
     planned: "перезагрузка",
+    rebooting: "выполняется перезагрузка",
+    waiting: "ожидание перезагрузки системы",
     changed: "перезагрузка выполнена",
   },
 };
@@ -48,6 +54,8 @@ export const createSystemPlugin = (lang: Language = detectLanguage()) => plugin(
           check: false,
           timeout: remaining(),
         });
+        if (required.code === 1) run.log(text.noReboot);
+        else if (required.code === 0) run.log(text.required);
         remaining();
         if (required.code === 1) return unchanged(text.noReboot);
         if (required.code !== 0) throw new Error(`Could not check ${REBOOT_REQUIRED}: ${required.stderr}`);
@@ -64,11 +72,13 @@ export const createSystemPlugin = (lang: Language = detectLanguage()) => plugin(
       };
 
       const oldBootId = await readBootId();
+      run.log(text.rebooting);
       try {
         await h.exec(["systemctl", "reboot"], { sudo: opts.sudo, timeout: remaining() });
       } catch (error) {
         if (!isTransientSshError(error)) throw error;
       }
+      run.log(text.waiting);
 
       await delay(Math.min(delayMs, remaining()));
       while (true) {

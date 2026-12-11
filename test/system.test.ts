@@ -13,34 +13,48 @@ function setup(opts: {
   rebootError?: Error;
   reconnectErrors?: Error[];
   lang?: Language;
+  rebootRequired?: boolean;
   bootReadDelay?: number;
 } = {}) {
   const reads: Array<{ cmd: Command; opts?: CommandOptions }> = [];
   const execs: Array<{ cmd: Command; opts?: CommandOptions }> = [];
   const reconnects: ReconnectOptions[] = [];
+  const events: string[] = [];
   const bootIds = [...(opts.bootIds ?? ["boot-a", "boot-b"])];
   const host: BaseHost = {
     name: "test",
     async read(cmd, readOpts): Promise<ReadResult> {
       reads.push({ cmd, opts: readOpts });
-      if (cmd[0] === "test") return { code: 1, stdout: "", stderr: "", duration: 0 };
+      if (cmd[0] === "test") return { code: opts.rebootRequired ? 0 : 1, stdout: "", stderr: "", duration: 0 };
       if (opts.bootReadDelay) await pause(opts.bootReadDelay);
       return { code: 0, stdout: `${bootIds.shift() ?? "boot-b"}\n`, stderr: "", duration: 0 };
     },
     async exec(cmd, commandOpts) {
+      events.push("exec");
       execs.push({ cmd, opts: commandOpts });
       if (opts.rebootError) throw opts.rebootError;
       return { status: "changed", code: 0, stdout: "", stderr: "", duration: 0 };
     },
     async reconnect(reconnectOpts) {
+      events.push("reconnect");
       reconnects.push(reconnectOpts ?? {});
       if (opts.reconnectErrors?.length) throw opts.reconnectErrors.shift();
     },
     async upload() {},
   };
-  const { run } = createRun({ dryRun: opts.dryRun ?? false });
-  return { host: attachPlugins(host, run, [], [createSystemPlugin(opts.lang)]), reads, execs, reconnects };
+
+  const { run, getReport } = createRun({ dryRun: opts.dryRun ?? false, onLog: (message) => events.push(`log:${message}`) });
+  return { host: attachPlugins(host, run, [], [createSystemPlugin(opts.lang ?? "en")]), reads, execs, reconnects, events, logs: getReport().logs };
 }
+
+test("logs reboot progress before rebooting and reconnecting", async () => {
+  const { host, events, logs } = setup({ rebootRequired: true });
+  const result = await host.reboot({ ifRequired: true, delay: 0, interval: 0.01 });
+  assert.equal(result.status, "changed");
+  assert.deepEqual(logs, ["reboot required", "rebooting", "waiting for the system to reboot"]);
+  assert.ok(events.indexOf("log:rebooting") < events.indexOf("exec"));
+  assert.ok(events.indexOf("log:waiting for the system to reboot") < events.indexOf("reconnect"));
+});
 
 test("confirms a reboot by observing a changed boot ID after an unchanged probe", async () => {
   const { host, reconnects } = setup({ bootIds: ["boot-a", "boot-a", "boot-b"] });
@@ -51,10 +65,11 @@ test("confirms a reboot by observing a changed boot ID after an unchanged probe"
 
 test("continues after transport is lost while the reboot request is scheduled", async () => {
   const error = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
-  const { host, execs } = setup({ rebootError: error, bootIds: ["boot-a", "boot-b"] });
+  const { host, execs, events } = setup({ rebootError: error, bootIds: ["boot-a", "boot-b"] });
   const result = await host.reboot({ delay: 0, interval: 0.01 });
   assert.equal(result.status, "changed");
   assert.deepEqual(execs.map(({ cmd }) => cmd), [["systemctl", "reboot"]]);
+  assert.ok(events.indexOf("log:waiting for the system to reboot") < events.indexOf("reconnect"));
 });
 
 test("retries a transient reconnect outage until the new boot is reachable", async () => {
@@ -101,9 +116,19 @@ test("plans reboot without issuing commands during dry run", async () => {
   assert.deepEqual(reconnects, []);
 });
 
+test("dry run logs the required marker without entering live reboot waiting", async () => {
+  const { host, events, logs } = setup({ dryRun: true, rebootRequired: true });
+  assert.equal((await host.reboot({ ifRequired: true })).status, "planned");
+  assert.deepEqual(logs, ["reboot required"]);
+  assert.equal(events.some((event) => event.startsWith("log:waiting")), false);
+  assert.equal(events.includes("exec"), false);
+  assert.equal(events.includes("reconnect"), false);
+});
+
 test("skips reboot when the Debian reboot-required marker is absent", async () => {
-  const { host, execs } = setup();
+  const { host, execs, logs } = setup();
   const result = await host.reboot({ ifRequired: true, delay: 0, interval: 0.01 });
   assert.equal(result.status, "unchanged");
   assert.deepEqual(execs, []);
+  assert.deepEqual(logs, ["reboot not required"]);
 });

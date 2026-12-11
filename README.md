@@ -90,7 +90,7 @@ mizar deploy/release.ts -H prod.hosts --concurrency 1 --fail-fast -- --tag v1.4.
 mizar deploy/release.ts @prod.hosts deploy@canary.example.com --dry
 ```
 
-Arguments after `--` are forwarded to both `run.args` and `process.argv.slice(2)` (so Node's `parseArgs()` works out of the box inside scripts). During CLI runs, each completed step and `run.log()` line is printed live as `[host] [status] step (duration)` before the final summary report.
+Arguments after `--` are forwarded to both `run.args` and `process.argv.slice(2)` (so Node's `parseArgs()` works inside scripts). During CLI runs, Mizar announces each host before connecting and prints completed steps and `run.log()` messages as they happen, followed by the final report.
 
 To run a one-off remote command across hosts without writing a script, use `mizar exec`:
 
@@ -214,7 +214,7 @@ await scenario(async (h) => {
 });
 ```
 
-With `ifRequired: true`, Mizar checks `/var/run/reboot-required`. In dry-run it reports a planned reboot when the check calls for one. After requesting a reboot, Mizar retries SSH and waits for a new Linux boot ID before continuing. The defaults are `timeout: 300_000`, `interval: 3_000` and `delay: 3_000` (initial wait), all in milliseconds. If you set a scenario timeout, allow enough time for the reboot and the other steps. A reboot cannot be undone by `run.attempt()`.
+With `ifRequired: true`, Mizar checks `/var/run/reboot-required` and reports whether a reboot is needed. A dry run reports a planned reboot when the check calls for one. During a reboot, progress shows when Mizar requests the reboot and when it starts waiting for a new Linux boot ID. The defaults are `timeout: 300_000`, `interval: 3_000` and `delay: 3_000` (initial wait), all in milliseconds. If you set a scenario timeout, allow enough time for the reboot and the other steps. A reboot cannot be undone by `run.attempt()`.
 
 ### Run a group of operations with sudo
 

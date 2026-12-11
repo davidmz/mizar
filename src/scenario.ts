@@ -80,6 +80,7 @@ export async function runScenario<P extends readonly Plugin[] = []>(
     let error: unknown;
     let attachingPlugins = false;
     try {
+      if (emitProgress) runController.run.log(t(lang, "progress.hostStart"));
       const { closeConnection: close, ...baseHost } = createBaseHost({
         name: hostLabel,
         client: await connect(hostConfig),

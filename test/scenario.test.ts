@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ConfigError, HostTimeoutError, PluginConflictError } from "../src/errors.ts";
 import { plugin } from "../src/plugin.ts";
-import { runScenario, scenario } from "../src/scenario.ts";
+import { runScenario } from "../src/scenario.ts";
 import { CLI_CONTEXT_SYMBOL } from "../src/types.ts";
 import type { CliContext, HostConfig, Report } from "../src/types.ts";
 import type { SshClient } from "../src/ssh/client.ts";
@@ -74,15 +74,19 @@ test("sequential scenarios push reports to CLI context and print each report", a
   const output: string[] = [];
   const restore = setCliContext({ hosts: [host("cli")], dryRun: true, lang: "en", reports, output: (text) => output.push(text) });
   try {
-    await scenario(async () => {});
-    await scenario(async () => {});
+    const internal = { connect: async () => mockClient() };
+    await runScenario(async () => {}, undefined, internal);
+    await runScenario(async () => {}, undefined, internal);
   } finally {
     restore();
   }
 
   assert.equal(reports.length, 2);
-  assert.equal(output.length, 2);
-  assert.ok(output.every((text) => text.includes("Mizar report")));
+  assert.equal(output.length, 4);
+  for (const index of [0, 2]) {
+    assert.equal(output[index], "[cli] Starting scenario");
+    assert.match(output[index + 1]!, /Mizar report/);
+  }
 });
 
 test("plugin conflicts reject the scenario", async () => {
@@ -108,7 +112,7 @@ test("closes SSH client when host function throws", async () => {
 
 test("live progress emits step lines and log lines in order and redacts secrets", async () => {
   const lines: string[] = [];
-  await runScenario(
+  const report = await runScenario(
     async (_h, run) => {
       assert.deepEqual(run.args, ["--tag", "v1.2.3"]);
       await run.step("outer", async () => {
@@ -120,15 +124,20 @@ test("live progress emits step lines and log lines in order and redacts secrets"
       hosts: [host("web1")],
       args: ["--tag", "v1.2.3"],
       secrets: { TOKEN: "my_secret_value" },
+      lang: "en",
       progress: (line) => lines.push(line),
     },
-    { connect: async () => mockClient() },
+    { connect: async () => {
+      assert.deepEqual(lines, ["[web1] Starting scenario"]);
+      return mockClient();
+    } },
   );
 
-  assert.equal(lines.length, 3);
-  assert.equal(lines[0], "[web1] token=***");
-  assert.match(lines[1]!, /^\[web1\]   \[changed\] inner: done \(.+\)$/);
-  assert.match(lines[2]!, /^\[web1\] \[changed\] outer \(.+\)$/);
+  assert.equal(report.ok, true);
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], "[web1] token=***");
+  assert.match(lines[2]!, /^\[web1\]   \[changed\] inner: done \(.+\)$/);
+  assert.match(lines[3]!, /^\[web1\] \[changed\] outer \(.+\)$/);
 });
 
 test("CLI context overrides concurrency, failFast, timeout, and args", async () => {
