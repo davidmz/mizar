@@ -135,6 +135,19 @@ export type EnsureAuthorizedKeyOptions = {
   sudo?: boolean;
 };
 
+export type ReconnectOptions = {
+  timeout?: number;
+  interval?: number;
+};
+
+export type RebootOptions = {
+  ifRequired?: boolean;
+  sudo?: boolean;
+  timeout?: number;
+  interval?: number;
+  delay?: number;
+};
+
 export type HostConfig = {
   host: string;
   user: string;
@@ -154,10 +167,12 @@ export type BaseHost = {
   read(cmd: Command, opts?: CommandOptions): Promise<ReadResult>;
   exec(cmd: Command, opts?: CommandOptions): Promise<ExecResult>;
   upload(source: UploadSource, dest: string, opts?: UploadOptions): Promise<void>;
+  reconnect(opts?: ReconnectOptions): Promise<void>;
 };
 
 export type BuiltinPluginMethods = {
   os(): Promise<OsInfo>;
+  reboot(opts?: RebootOptions): Promise<EnsureResult>;
   ensureFile(opts: EnsureFileOptions): Promise<EnsureResult>;
   ensureLine(opts: EnsureLineOptions): Promise<EnsureResult>;
   ensureDir(opts: EnsureDirOptions): Promise<EnsureResult>;
@@ -185,6 +200,7 @@ export type Run = {
   readonly secrets: Readonly<Record<string, string>>;
   secret(name: string): string;
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  sudo<T>(fn: () => Promise<T>): Promise<T>;
   attempt<T>(body: () => Promise<T>, restore?: () => Promise<unknown>): Promise<T>;
   onUndo(undo: () => Promise<unknown>, cleanup?: () => Promise<unknown>): void;
   log(message: string): void;

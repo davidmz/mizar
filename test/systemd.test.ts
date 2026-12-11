@@ -20,6 +20,7 @@ function setup(states: { active: string; activeCode?: number; enabled: string; e
       execs.push({ cmd, opts });
       return { status: "changed", code: 0, stdout: "", stderr: "", duration: 0 };
     },
+    async reconnect() { throw new Error("Unexpected reconnect"); },
     async upload() {},
   };
   const { run } = createRun({ dryRun });

@@ -9,6 +9,7 @@ function baseHost(): BaseHost {
     name: "test",
     async read() { return { code: 0, stdout: "", stderr: "", duration: 0 }; },
     async exec() { return { status: "planned" }; },
+    async reconnect() { throw new Error("Unexpected reconnect"); },
     async upload() {},
   };
 }

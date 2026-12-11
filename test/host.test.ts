@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CommandError } from "../src/errors.ts";
+import { CommandError, ConfigError } from "../src/errors.ts";
 import { createBaseHost } from "../src/host.ts";
 import type { ReadResult } from "../src/types.ts";
-import type { SshClient } from "../src/ssh/client.ts";
+import { isTransientSshError, type SshClient } from "../src/ssh/client.ts";
 
 const success: ReadResult = { code: 0, stdout: "ok", stderr: "", duration: 1 };
 
@@ -13,8 +13,11 @@ type PutCall = { source: { src: string } | { content: Uint8Array }; path: string
 function mockClient() {
   const execCalls: ExecCall[] = [];
   const putCalls: PutCall[] = [];
+  let closeCalls = 0;
+  const { promise: closed, resolve: resolveClosed } = Promise.withResolvers<void>();
   let execHandler: (command: string) => Promise<ReadResult> = async () => success;
   let putHandler: () => Promise<void> = async () => {};
+
   const client: SshClient = {
     exec: async (command, opts) => {
       execCalls.push({ command, opts });
@@ -24,12 +27,14 @@ function mockClient() {
       putCalls.push({ source, path, mode });
       await putHandler();
     },
-    close: async () => {},
+    close: async () => { closeCalls++; resolveClosed(); },
   };
   return {
+    get closeCalls() { return closeCalls; },
     client,
     execCalls,
     putCalls,
+    closed,
     onExec(handler: (command: string) => Promise<ReadResult>) { execHandler = handler; },
     onPut(handler: () => Promise<void>) { putHandler = handler; },
   };
@@ -145,4 +150,105 @@ test("sudo upload cleans temporary destination and stage after an error", async 
     `sudo -n -- rm -f -- ${tmp}`,
     `rm -f -- ${stage}`,
   ]);
+});
+
+test("reconnect closes the old client and retries transient failures within timeout", async () => {
+  const old = mockClient();
+  const replacement = mockClient();
+  let attempts = 0;
+  const host = createBaseHost({
+    name: "node",
+    client: old.client,
+    dryRun: false,
+    connect: async (connectTimeout) => {
+      assert.ok(connectTimeout !== undefined && connectTimeout <= 10_000);
+      attempts++;
+      if (attempts === 1) throw Object.assign(new Error("unreachable"), { code: "ECONNREFUSED" });
+      return replacement.client;
+    },
+  });
+  await host.reconnect({ timeout: 1_000, interval: 1 });
+  assert.equal(old.closeCalls, 1);
+  assert.equal(attempts, 2);
+  assert.deepEqual(await host.read(["true"]), success);
+});
+
+test("reconnect does not retry authentication or command errors", async () => {
+  const mock = mockClient();
+  let attempts = 0;
+  const host = createBaseHost({
+    name: "node",
+    client: mock.client,
+    dryRun: false,
+    connect: async () => {
+      attempts++;
+      throw new Error("All configured authentication methods failed");
+    },
+  });
+  await assert.rejects(host.reconnect({ timeout: 100, interval: 1 }), /authentication/);
+  assert.equal(attempts, 1);
+
+  let transientAttempts = 0;
+  const transientHost = createBaseHost({
+    name: "node",
+    client: mock.client,
+    dryRun: false,
+    connect: async () => {
+      transientAttempts++;
+      throw Object.assign(new Error("unreachable"), { code: "ECONNRESET" });
+    },
+  });
+  await assert.rejects(transientHost.reconnect());
+  assert.equal(transientAttempts, 1);
+  assert.equal(isTransientSshError(new Error("command failed")), false);
+});
+
+test("reconnect closes a client that arrives after its handshake timeout", async () => {
+  const old = mockClient();
+  const late = mockClient();
+  const { promise, resolve } = Promise.withResolvers<SshClient>();
+  const host = createBaseHost({
+    name: "node",
+    client: old.client,
+    dryRun: false,
+    connect: async () => promise,
+  });
+  await assert.rejects(host.reconnect({ timeout: 1 }), /timed out/);
+  resolve(late.client);
+  await late.closed;
+  assert.equal(late.closeCalls, 1);
+});
+
+test("reconnect validates timeout and interval", async () => {
+  const mock = mockClient();
+  const host = createBaseHost({
+    name: "node",
+    client: mock.client,
+    dryRun: false,
+    connect: async () => mock.client,
+  });
+  await assert.rejects(host.reconnect({ timeout: 0 }), ConfigError);
+  await assert.rejects(host.reconnect({ interval: Number.POSITIVE_INFINITY }), ConfigError);
+});
+
+test("permanent close prevents a pending reconnect from publishing its client", async () => {
+  const old = mockClient();
+  const late = mockClient();
+  const { promise, resolve } = Promise.withResolvers<SshClient>();
+  const { promise: started, resolve: resolveStarted } = Promise.withResolvers<void>();
+  const host = createBaseHost({
+    name: "node",
+    client: old.client,
+    dryRun: false,
+    connect: async () => {
+      resolveStarted();
+      return promise;
+    },
+  });
+  const reconnecting = host.reconnect({ timeout: 1_000 });
+  await started;
+  await host.closeConnection();
+  resolve(late.client);
+  await late.closed;
+  await assert.rejects(reconnecting, /closed/);
 });

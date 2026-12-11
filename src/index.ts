@@ -28,6 +28,8 @@ export type {
   UploadOptions,
   EnsureFileOptions,
   OsInfo,
+  ReconnectOptions,
+  RebootOptions,
   EnsureLineOptions,
   EnsureDirOptions,
   EnsureSymlinkOptions,

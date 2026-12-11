@@ -8,7 +8,7 @@ type AttemptState = {
   cleanups: Array<() => Promise<unknown>>;
 };
 
-type Scope = { parentStep?: StepReport; depth?: number; attempt?: AttemptState };
+type Scope = { parentStep?: StepReport; depth?: number; attempt?: AttemptState; sudo?: boolean };
 
 export type RunOptions = {
   dryRun: boolean;
@@ -54,6 +54,7 @@ export class RunController {
         return secrets[name]!;
       },
       step: this.step.bind(this),
+      sudo: async (fn) => this.scope.run({ ...this.scope.getStore(), sudo: true }, fn),
       attempt: this.attempt.bind(this),
       onUndo: this.onUndo.bind(this),
       log: this.log.bind(this),
@@ -62,6 +63,10 @@ export class RunController {
 
   getReport(): RunReport {
     return this.report;
+  }
+
+  usesSudo(): boolean {
+    return this.scope.getStore()?.sudo === true;
   }
 
   private log(message: string): void {
@@ -144,12 +149,19 @@ export class RunController {
     if (this.opts.dryRun) return;
     const current = this.scope.getStore();
     if (!current?.attempt) return;
-    current.attempt.undos.push({ step: current.parentStep?.name ?? "undo", undo });
-    if (cleanup) current.attempt.cleanups.push(cleanup);
+    // Keep privileges for deferred actions without restoring the completed attempt or step.
+    const withSudo = (fn: () => Promise<unknown>) => () =>
+      this.scope.run({ ...this.scope.getStore(), sudo: current.sudo }, fn);
+    current.attempt.undos.push({ step: current.parentStep?.name ?? "undo", undo: withSudo(undo) });
+    if (cleanup) current.attempt.cleanups.push(withSudo(cleanup));
   }
 }
 
-export function createRun(opts: RunOptions): { run: Run; getReport(): RunReport } {
+export function createRun(opts: RunOptions) {
   const controller = new RunController(opts);
-  return { run: controller.run, getReport: () => controller.getReport() };
+  return {
+    run: controller.run,
+    getReport: () => controller.getReport(),
+    usesSudo: () => controller.usesSudo(),
+  };
 }

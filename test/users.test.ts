@@ -44,6 +44,7 @@ function setup(options: SetupOptions = {}) {
       execs.push({ cmd, opts });
       return { status: "changed", code: 0, stdout: "", stderr: "", duration: 0 };
     },
+    async reconnect() { throw new Error("Unexpected reconnect"); },
     async upload(source, dest, opts) {
       uploads.push({ source, dest, opts });
     },

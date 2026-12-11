@@ -15,6 +15,7 @@ function setup(read: (cmd: Command) => Promise<ReadResult>) {
     async exec() {
       return { status: "changed", code: 0, stdout: "", stderr: "", duration: 0 };
     },
+    async reconnect() { throw new Error("Unexpected reconnect"); },
     async upload() {},
   };
   return attachPlugins(host, createRun({ dryRun: false }).run, [factsPlugin], []);

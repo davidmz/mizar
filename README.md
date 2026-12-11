@@ -200,12 +200,37 @@ const report = await scenario(
 - `h.read(cmd, opts?)` — executes a read-only command **even in dry-run**. Returns `{ code, stdout, stderr, duration }`. Throws `CommandError` on non-zero exit unless `check: false`.
 - `h.exec(cmd, opts?)` — executes a mutating command. In dry-run returns `{ status: "planned" }`; otherwise `{ status: "changed", code, stdout, stderr, duration }`.
 - `h.upload(source, dest, opts?)` — atomically uploads `{ src }` or `{ content }` to `dest` (`owner`, `group`, `mode`, `sudo`). Skipped in dry-run.
+- `h.reconnect({ timeout?, interval? })` — replaces the SSH connection for the same host. By default it tries once. Set a retry budget in milliseconds to retry transient connection failures. The default interval is 2,000 ms. Authentication and host key errors fail immediately.
 
 `cmd` accepts either `string[]` (safely POSIX-escaped) or `string` (executed via `sh -c`). `opts` supports `{ cwd, env, sudo, timeout, stdin, check }`.
+
+### Reboot and continue
+
+```ts
+await scenario(async (h) => {
+  await h.ensurePackages(["linux-image-amd64"], { sudo: true });
+  await h.reboot({ ifRequired: true, sudo: true });
+  await h.ensureService("docker", { running: true, sudo: true });
+});
+```
+
+With `ifRequired: true`, Mizar checks `/var/run/reboot-required`. In dry-run it reports a planned reboot when the check calls for one. After requesting a reboot, Mizar retries SSH and waits for a new Linux boot ID before continuing. The defaults are `timeout: 300_000`, `interval: 3_000` and `delay: 3_000` (initial wait), all in milliseconds. If you set a scenario timeout, allow enough time for the reboot and the other steps. A reboot cannot be undone by `run.attempt()`.
+
+### Run a group of operations with sudo
+
+```ts
+await scenario(async (h, run) => {
+  await run.sudo(async () => {
+    await h.ensurePackages(["caddy"]);
+    await h.ensureService("caddy", { running: true, enabled: true });
+  });
+});
+```
 
 ### Run Context (`run`)
 
 - `run.dryRun` — `true` in dry-run mode.
+- `run.sudo(fn)` — defaults remote operations in the callback to `sudo: true`. Use `{ sudo: false }` on an individual operation to run it as the SSH user. Undo and cleanup callbacks retain the privilege setting from their registration.
 - `run.inAttempt` — `true` while executing inside `run.attempt()`.
 - `run.args` — script arguments passed after `--` (or via `ScenarioOptions.args`).
 - `run.secrets` / `run.secret(name)` — secrets loaded via `--secrets` or `ScenarioOptions.secrets`.

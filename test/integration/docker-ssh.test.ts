@@ -160,6 +160,11 @@ test("Docker SSH integration", async (t) => {
         owner: "root", group: "root", mode: "600", sudo: true,
       });
       fileText = (await host.read(["cat", "/etc/mizar-it/secret.conf"], { sudo: true })).stdout;
+      const previousSession = (await host.read('printf "%s" "$SSH_CONNECTION"')).stdout;
+      await host.reconnect();
+      const currentSession = (await host.read('printf "%s" "$SSH_CONNECTION"')).stdout;
+      assert.ok(previousSession && currentSession);
+      assert.notEqual(currentSession, previousSession);
       fileMetadata = (await host.read(["stat", "-c", "%U:%G:%a", "/etc/mizar-it/secret.conf"], { sudo: true })).stdout.trim();
       stagedFiles = (await host.read(["find", "/tmp", "-maxdepth", "1", "-name", "mizar-upload-*", "-print"])).stdout.trim();
     }, fingerprint);
@@ -214,6 +219,59 @@ test("Docker SSH integration", async (t) => {
     assert.equal(backupsAfterRollback, "");
     assert.equal(contentAfterSuccess, "committed\n");
     assert.equal(backupsAfterSuccess, "");
+  });
+
+  await t.test("scopes sudo to public scenario branches and rollback callbacks", async () => {
+    const ensureTarget = "/etc/mizar-it/scoped-sudo-ensure.conf";
+    const uploadTarget = "/etc/mizar-it/scoped-sudo-upload.conf";
+    const rollbackTarget = "/etc/mizar-it/scoped-sudo-rollback.conf";
+    const backupName = "scoped-sudo-rollback.conf.mizar-backup-*";
+    let ensureContent = "";
+    let uploadContent = "";
+    let explicitUnprivilegedUser = "";
+    let siblingUser = "";
+    let rollbackContent = "";
+
+    const report = await runOnHost(async (host, run) => {
+      await run.sudo(async () => {
+        await host.ensureFile({ path: ensureTarget, content: "ensured as root\n" });
+        await host.upload({ content: "uploaded as root\n" }, uploadTarget);
+        ensureContent = (await host.read(["cat", ensureTarget])).stdout;
+        uploadContent = (await host.read(["cat", uploadTarget])).stdout;
+        const unprivileged = await host.exec(["id", "-un"], { sudo: false });
+        assert.equal(unprivileged.status, "changed");
+        explicitUnprivilegedUser = unprivileged.stdout.trim();
+      });
+
+      const [sudoUser] = await Promise.all([
+        run.sudo(async () => (await host.read(["id", "-un"])).stdout.trim()),
+        host.read(["id", "-un"]).then((result) => { siblingUser = result.stdout.trim(); }),
+      ]);
+      assert.equal(sudoUser, "root");
+
+      await run.sudo(async () => {
+        await host.ensureFile({ path: rollbackTarget, content: "original\n" });
+      });
+      await run.attempt(() => run.sudo(() => host.ensureFile({ path: rollbackTarget, content: "committed\n" })));
+      assert.equal((await host.read(["find", "/etc/mizar-it", "-name", backupName])).stdout, "");
+      await assert.rejects(run.attempt(async () => {
+        await run.sudo(async () => {
+          await host.ensureFile({ path: rollbackTarget, content: "updated\n" });
+        });
+        throw new Error("rollback after sudo block");
+      }), /rollback after sudo block/);
+
+      await run.sudo(async () => {
+        rollbackContent = (await host.read(["cat", rollbackTarget])).stdout;
+      });
+    }, fingerprint);
+
+    assert.equal(report.hosts[0]?.error, undefined);
+    assert.equal(ensureContent, "ensured as root\n");
+    assert.equal(uploadContent, "uploaded as root\n");
+    assert.equal(explicitUnprivilegedUser, "deploy");
+    assert.equal(siblingUser, "deploy");
+    assert.equal(rollbackContent, "committed\n");
   });
 
   await t.test("runs the built CLI and checks standalone declarations", async () => {

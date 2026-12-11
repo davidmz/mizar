@@ -68,6 +68,7 @@ function setup(options: { dryRun?: boolean; initial?: State; failUpload?: boolea
       execs.push({ cmd, opts });
       return { status: "changed", code: 0, stdout: "", stderr: "", duration: 0 };
     },
+    async reconnect() { throw new Error("Unexpected reconnect"); },
     async upload(source, dest, opts) {
       uploads.push({ source, dest, opts });
       if (options.failUpload) throw new Error("upload failed");

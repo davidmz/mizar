@@ -6,6 +6,7 @@ import { attachPlugins } from "./plugin.ts";
 import { aptPlugin } from "./plugins/apt.ts";
 import { factsPlugin } from "./plugins/facts.ts";
 import { filesPlugin } from "./plugins/files.ts";
+import { createSystemPlugin } from "./plugins/system.ts";
 import { systemdPlugin } from "./plugins/systemd.ts";
 import { usersPlugin } from "./plugins/users.ts";
 import { promptHidden } from "./prompt.ts";
@@ -57,7 +58,9 @@ export async function runScenario<P extends readonly Plugin[] = []>(
   const promptPassword = internal?.promptPassword ?? cli?.promptPassword ?? (process.stdin.isTTY ? promptHidden : undefined);
   const passphraseCache = cli ? (cli.keyPassphrases ??= new Map<string, string>()) : new Map<string, string>();
   const resolvePassphrase = promptPassword ? createPassphraseResolver({ promptPassword, lang, cache: passphraseCache }) : undefined;
-  const connect = internal?.connect ?? ((cfg: HostConfig) => connectSsh(cfg, resolvePassphrase ? { resolvePassphrase } : undefined));
+  const connect = internal?.connect ?? ((cfg: HostConfig, connectTimeout?: number) =>
+    connectSsh(cfg, { resolvePassphrase, connectTimeout }));
+  const builtins = [factsPlugin, filesPlugin, aptPlugin, systemdPlugin, createSystemPlugin(lang), usersPlugin];
 
   async function executeHost(hostConfig: HostConfig, index: number): Promise<void> {
     const hostLabel = formatHostLabel(hostConfig);
@@ -73,14 +76,20 @@ export async function runScenario<P extends readonly Plugin[] = []>(
         }
         : {}),
     });
-    let client: SshClient | undefined;
+    let closeConnection: (() => Promise<void>) | undefined;
     let error: unknown;
     let attachingPlugins = false;
     try {
-      client = await connect(hostConfig);
-      const baseHost = createBaseHost({ name: hostLabel, client, dryRun });
+      const { closeConnection: close, ...baseHost } = createBaseHost({
+        name: hostLabel,
+        client: await connect(hostConfig),
+        connect: (connectTimeout) => connect(hostConfig, connectTimeout),
+        usesSudo: runController.usesSudo,
+        dryRun,
+        lang,
+      });
+      closeConnection = close;
       attachingPlugins = true;
-      const builtins = [factsPlugin, filesPlugin, aptPlugin, systemdPlugin, usersPlugin];
       const host = attachPlugins(baseHost, runController.run, builtins, plugins);
       attachingPlugins = false;
       const invoke = fn(host, runController.run);
@@ -107,9 +116,9 @@ export async function runScenario<P extends readonly Plugin[] = []>(
       }
       error = caught;
     } finally {
-      if (client) {
+      if (closeConnection) {
         try {
-          await client.close();
+          await closeConnection();
         } catch (caught) {
           error ??= caught;
         }

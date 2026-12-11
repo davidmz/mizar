@@ -12,6 +12,25 @@ import {
 } from "./auth.ts";
 import { verifyHostKey } from "./known-hosts.ts";
 
+const transientSshErrorCodes: Record<string, true> = {
+  ECONNREFUSED: true,
+  ECONNRESET: true,
+  EHOSTUNREACH: true,
+  ENETDOWN: true,
+  ENETUNREACH: true,
+  EPIPE: true,
+  ETIMEDOUT: true,
+  EAI_AGAIN: true,
+  ERR_SOCKET_CONNECTION_TIMEOUT: true,
+};
+
+export function isTransientSshError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return (typeof code === "string" && transientSshErrorCodes[code] === true)
+    || (typeof message === "string" && (/timed out while waiting for (?:handshake|socket)/i.test(message)
+      || /^(?:Not connected|No response from server)$/i.test(message.trim())));
+}
 export type SshExecOptions = {
   stdin?: string | Uint8Array;
   timeout?: number;
@@ -59,7 +78,10 @@ export async function connectSsh(
     const client = new Client();
     let hostKeyError: unknown;
     let settled = false;
+    let disconnected = false;
     let sftp: SFTPWrapper | undefined;
+    client.once("end", () => { disconnected = true; });
+    client.once("close", () => { disconnected = true; });
     const connectConfig = {
       host: config.host,
       port: config.port ?? 22,
@@ -122,11 +144,15 @@ export async function connectSsh(
                 if (timeout) clearTimeout(timeout);
                 rejectExec(streamError);
               });
-              stream.once("close", (code: number | null) => {
+              stream.once("close", (code: number | null, signal?: string) => {
                 if (done) return;
                 done = true;
                 if (timeout) clearTimeout(timeout);
-                resolveExec({ code: code ?? 0, stdout, stderr, duration: performance.now() - started });
+                if (code == null && signal == null) {
+                  rejectExec(new Error("No response from server"));
+                  return;
+                }
+                resolveExec({ code: code ?? 128, stdout, stderr, duration: performance.now() - started });
               });
               if (execOpts.stdin !== undefined) stream.write(execOpts.stdin);
               stream.end();
@@ -153,12 +179,26 @@ export async function connectSsh(
           });
         },
         async close() {
-          if (sftp) await new Promise<void>((resolveClose) => sftp!.once("end", resolveClose).end());
-          client.end();
+          if (disconnected) return;
+          await new Promise<void>((resolveClose) => {
+            let timer: ReturnType<typeof setTimeout>;
+            const finish = () => {
+              clearTimeout(timer);
+              resolveClose();
+            };
+            client.once("end", finish);
+            client.once("close", finish);
+            timer = setTimeout(() => {
+              client.destroy();
+              finish();
+            }, 1_000);
+            sftp?.end();
+            client.end();
+          });
         },
       });
     });
-    client.once("error", (error) => {
+    client.on("error", (error) => {
       if (settled) return;
       settled = true;
       reject(hostKeyError instanceof Error ? hostKeyError : error);
